@@ -4,8 +4,8 @@ import MenuSelection, { loadMenu } from './MenuSelection'
 import OrderWindow from './OrderWindow'
 import PrintLoadingModal from './PrintLoadingModal'
 import { buildKitchenItems, type SentCount } from '../utils/kitchenItems'
-import { resolveLogicalPrinter } from '../utils/printService'
-import { runKitchenPrint, type KitchenPrintTask } from '../utils/kitchenPrint'
+import { prepareKitchenPrints, runKitchenPrints, type KitchenPrintTask } from '../utils/kitchenPrint'
+import { useExtraPrinters } from './useExtraPrinters'
 import { useT } from '../i18n'
 
 interface WaiterMenuProps {
@@ -16,6 +16,7 @@ interface WaiterMenuProps {
   onGuestCountChange: (v: number) => void
   onBack: () => void
   onKitchenPrinted: (printed?: KitchenItem[]) => void
+  onKitchenProgress: (printed: KitchenItem[]) => void
   onCancelOrder?: () => void
   onReserveTable?: () => void
   isReserved?: boolean
@@ -36,7 +37,7 @@ interface WaiterMenuProps {
 
 export default function WaiterMenu({
   selectedTable, items, onItemsChange, guestCount, onGuestCountChange, onBack,
-  onKitchenPrinted, onCancelOrder, onReserveTable, isReserved, onCancelBooking, orderActionsLocked, onPayment, staffName, orderOpenTime, kitchenSent,
+  onKitchenPrinted, onKitchenProgress, onCancelOrder, onReserveTable, isReserved, onCancelBooking, orderActionsLocked, onPayment, staffName, orderOpenTime, kitchenSent,
   orderComment, onOrderCommentChange, orderTags, onOrderTagsChange,
   orderModifiers, onOrderModifiersChange, onShowToast,
 }: WaiterMenuProps) {
@@ -45,8 +46,9 @@ export default function WaiterMenu({
   const [pouredLiters, setPouredLiters] = useState<Record<number, number>>({})
   const pendingMark = useRef<{ itemId: number; code: string } | null>(null)
   const pendingPour = useRef<{ itemId: number; liters: number } | null>(null)
-  const [printing, setPrinting] = useState<KitchenPrintTask | null>(null)
-  const [printerError, setPrinterError] = useState('')
+  const [printing, setPrinting] = useState<KitchenPrintTask[] | null>(null)
+  const extraPrinters = useExtraPrinters()
+  const preparingPrint = useRef(false)
   const [mobileOrderOpen, setMobileOrderOpen] = useState(false)
   const menuItems = useMemo(() => loadMenu(), [])
 
@@ -85,6 +87,8 @@ export default function WaiterMenu({
           : (item.draft ? ((pour && pour.itemId === item.id ? pour.liters : (pouredLiters[item.id] || 0))) : 1)
         return {
           id: prev ? prev.id : baseId + 1 + idx,
+          printerId: prev?.printerId,
+          comment: prev?.comment,
           menuItem: item,
           quantity: qty,
           unitPrice: item.price,
@@ -112,25 +116,25 @@ export default function WaiterMenu({
     setSelected(new Set(nextItems.filter(i => i.menuItem.category !== 'Добавка').map(i => i.menuItem.id)))
   }
 
-  const { kitchenItems, kitchenPrintItems } = useMemo(
-    () => buildKitchenItems(items, kitchenSent),
-    [items, kitchenSent]
+  const { routedPrintItems } = useMemo(
+    () => buildKitchenItems(items, kitchenSent, extraPrinters),
+    [items, kitchenSent, extraPrinters]
   )
 
   async function handleSendToKitchen() {
+    if (printing || preparingPrint.current) return
     if (isReserved) {
       alert(t('Нельзя отправить на кухню, пока не отменена бронь', 'Bron bekor qilinmaguncha oshxonaga yuborib bo\'lmaydi', 'Cannot send to kitchen while reservation is active'))
       return
     }
-    const toSend = kitchenPrintItems || kitchenItems
+    const toSend = routedPrintItems
     if (toSend.length === 0) return
-    const printer = await resolveLogicalPrinter('kitchen')
-    if (!printer) {
-      setPrinterError(t('Выберите принтер для кухни в настройках', 'Sozlamalarda oshxona printerni tanlang', 'Select kitchen printer in Settings'))
-      return
-    }
-    setPrinterError('')
-    setPrinting({ items: toSend, kitchenName: t('КУХНЯ', 'OSHXONA', 'KITCHEN'), printer })
+    preparingPrint.current = true
+    try {
+      const tasks = await prepareKitchenPrints(toSend, t('КУХНЯ', 'OSHXONA', 'KITCHEN'))
+      setPrinting(tasks)
+    } catch (error) { onShowToast?.(error instanceof Error ? error.message : String(error)) }
+    finally { preparingPrint.current = false }
   }
 
   return (
@@ -220,24 +224,25 @@ export default function WaiterMenu({
       </div>
       {printing && (
         <PrintLoadingModal
+          stayOnError
+          onError={error => { setPrinting(null); onShowToast?.(error instanceof Error ? error.message : String(error)) }}
           onCancel={() => setPrinting(null)}
           loadingLabel={t('Печать...', 'Chop etilmoqda...', 'Printing...')}
           doneLabel={t('Отправлено на кухню', 'Oshxonaga yuborildi', 'Sent to kitchen')}
-          task={() => runKitchenPrint(printing, {
+          task={() => runKitchenPrints(printing, {
             tableLabel: selectedTable?.name || '',
             guestCount,
             orderComment,
             orderTags,
             orderModifiers,
             orderItems: items,
-          })}
+          }, onKitchenProgress)}
           onComplete={() => {
             setPrinting(null)
-            onKitchenPrinted(printing.items)
+            onKitchenPrinted()
           }}
         />
       )}
-      {printerError && <div className="kitchen-printer-error">{printerError}</div>}
     </div>
   )
 }

@@ -11,6 +11,7 @@ import { execSync } from "node:child_process";
 import pool, { initDb } from "./db.js";
 import { decodePng } from "./png.js";
 import { buildReceiptEscposJob, buildTextEscposJob, dotsWidthForPaper } from "./escpos.js";
+import { resolvePrintTarget } from "./printRouting.js";
 import { getConfig, setConfig, getTerminalName, getMainLanIp } from "./config.js";
 import { initNetwork, setMasterMode, listTerminals, kickTerminal, broadcastTerminals, broadcastToTerminals, getTerminalIp, requestPrinterLists } from "./network.js";
 
@@ -586,17 +587,12 @@ app.get("/api/printers", (_req, res) => {
 // printer (or the configured one) is used on this machine.
 function resolvePrinterConfig(body) {
   const cfg = getConfig();
-  const installed = availablePrinters();
-  const requested = String(body?.printerName || '').trim();
-  const logical = body?.logical === 'kitchen' ? cfg.printers.kitchen : body?.logical === 'waiter' ? cfg.printers.waiter : cfg.printers.receipt;
-  if (logical && logical.printer) {
-    const onRemote = Boolean(logical.terminal);
-    const usableLocally = !installed.length || installed.includes(logical.printer);
-    if (onRemote || usableLocally) {
-      return { terminal: String(logical.terminal || ''), printer: String(logical.printer) };
-    }
+  let extra = [];
+  if (String(body?.logical || '').startsWith('extra:')) {
+    const result = pool.query("SELECT value FROM data_store WHERE key = $1", ['pos_v2_extra_printers']);
+    try { extra = JSON.parse(result.rows[0]?.value || '[]'); } catch {}
   }
-  return { terminal: '', printer: requested };
+  return resolvePrintTarget(body, cfg.printers, Array.isArray(extra) ? extra : [], availablePrinters());
 }
 
 // Routes a print job to the machine that physically owns the printer. When
@@ -604,13 +600,22 @@ function resolvePrinterConfig(body) {
 // terminal's own backend (http://<ip>:PORT/api/print*), which runs the exact
 // same printing code.
 async function dispatchPrint(req, res, path) {
-  const target = resolvePrinterConfig(req.body);
+  let target;
+  try { target = resolvePrinterConfig(req.body); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
   if (!target.printer) return res.status(400).json({ error: 'printer not configured' });
+  if (String(req.body?.logical || '').startsWith('extra:') && target.terminal && target.terminal !== getTerminalName() && getConfig().role !== 'master') {
+    return res.status(503).json({ error: 'Удалённый принтер доступен только через главную кассу' });
+  }
   const isLocal = !target.terminal || target.terminal === getTerminalName() || getConfig().role !== 'master';
+  if (isLocal) target.terminal = '';
   let ip = '';
   if (!isLocal) {
     ip = getTerminalIp(target.terminal);
     if (!ip) {
+      if (String(req.body?.logical || '').startsWith('extra:')) {
+        return res.status(503).json({ error: `Терминал принтера "${target.terminal}" не в сети` });
+      }
       // Terminal is unknown or offline (e.g. stale config referencing a
       // machine by an old name): fall back to printing on this machine.
       target.terminal = '';
@@ -635,7 +640,7 @@ async function dispatchPrint(req, res, path) {
     const upstream = await fetch(`http://${ip}:${PORT}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...req.body, printerName: target.printer }),
+      body: JSON.stringify({ ...req.body, printerName: target.printer, logical: 'direct' }),
       signal: AbortSignal.timeout(30000),
     });
     const data = await upstream.json().catch(() => ({}));

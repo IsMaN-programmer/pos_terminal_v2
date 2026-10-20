@@ -1,7 +1,7 @@
 {
   "name": "pos-terminal-v2",
   "private": true,
-  "version": "2.0.1",
+  "version": "2.0.2",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -64,7 +64,11 @@
       "!node_modules/@capacitor-mlkit{,/**}",
       "!node_modules/@e-is{,/**}",
       "!node_modules/cordova-*{,/**}",
-      "!node_modules/.cache{,/**}"
+      "!node_modules/.cache{,/**}",
+      "!backend/.env",
+      "!backend/server/*.db",
+      "!backend/server/*.db-*",
+      "!backend/server/config.json"
     ],
     "publish": {
       "provider": "github",

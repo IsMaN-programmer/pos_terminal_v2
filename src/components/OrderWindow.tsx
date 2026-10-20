@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { dataStore } from '../services/dataStore'
 import type { OrderItem } from '../data/types'
 import { OrderIcon } from './Icons'
@@ -7,6 +8,7 @@ import ModifierModal, { type AddonSelection } from './ModifierModal'
 import MarkingModal from './MarkingModal'
 import DraftPourModal from './DraftPourModal'
 import { useT, locale } from '../i18n'
+import { useExtraPrinters } from './useExtraPrinters'
 
 interface OrderWindowProps {
   items: OrderItem[]
@@ -84,6 +86,9 @@ export default function OrderWindow({
   orderModifiers = [], onOrderModifiersChange, onShowToast,
 }: OrderWindowProps) {
   const t = useT()
+  const extraPrinters = useExtraPrinters()
+  const [routingItemId, setRoutingItemId] = useState<number | null>(null)
+  const routingItem = items.find(item => item.id === routingItemId)
   const now = new Date()
   const dateStr = now.toLocaleDateString(locale())
   const timeStr = now.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
@@ -179,6 +184,7 @@ export default function OrderWindow({
     unitCode: i.menuItem.unitCode,
     marking: i.menuItem.mxikMarking,
     quantity: i.quantity,
+    printerId: i.printerId,
     mode: i.dishBindings?.length ? 'dish' : 'general',
     bindings: i.dishBindings ?? [],
   }))
@@ -202,6 +208,7 @@ export default function OrderWindow({
         mxikMarking: a.marking,
       },
       quantity: a.quantity,
+      printerId: a.printerId,
       unitPrice: a.price,
       total: a.price * a.quantity,
       dishBindings: a.mode === 'dish' ? a.bindings?.filter(b => b.count > 0) : undefined,
@@ -357,6 +364,21 @@ export default function OrderWindow({
       </div>
 
 
+      {routingItem && createPortal(<div className="modal-overlay printer-modal-overlay" onClick={() => setRoutingItemId(null)}>
+        <div className="confirm-modal dish-printer-modal" role="dialog" aria-modal="true" aria-labelledby="dish-printer-title" onClick={e => e.stopPropagation()}>
+          <div className="extra-printer-heading"><h3 id="dish-printer-title">{routingItem.menuItem.name}</h3><button type="button" className="dish-printer-close" aria-label={t('Закрыть', 'Yopish', 'Close')} onClick={() => setRoutingItemId(null)}>✕</button></div>
+          <div className="dish-printer-choices">
+            {extraPrinters.map(printer => <button key={printer.id} type="button" aria-pressed={routingItem.printerId === printer.id} className={`dish-printer-choice${routingItem.printerId === printer.id ? ' selected' : ''}`} onClick={() => {
+              onItemsChange(items.map(item => item.id === routingItem.id ? { ...item, printerId: item.printerId === printer.id ? undefined : printer.id } : item))
+              setRoutingItemId(null)
+            }}>
+              <span>{t(`Отправить ${printer.name}`, `${printer.name}ga yuborish`, `Send to ${printer.name}`)}</span>
+              {routingItem.printerId === printer.id && <span aria-hidden="true">✓</span>}
+            </button>)}
+          </div>
+        </div>
+      </div>, document.body)}
+
       <div className="order-table-wrap">
         <table className="order-table">
           <thead>
@@ -372,11 +394,13 @@ export default function OrderWindow({
             {items.map(item => (
               <tr key={item.id}>
                 <td className="order-product-cell">
+                  <button type="button" className={`order-printer-photo${extraPrinters.some(p => p.id === item.printerId) ? ' routed' : ''}`} disabled={!onSendToKitchen || extraPrinters.length === 0 || orderActionsLocked} onClick={() => setRoutingItemId(item.id)} aria-label={t(`Выбрать принтер: ${item.menuItem.name}`, `Printer tanlash: ${item.menuItem.name}`, `Choose printer: ${item.menuItem.name}`)} title={extraPrinters.find(p => p.id === item.printerId)?.name || t('Выбрать принтер', 'Printer tanlash', 'Choose printer')}>
                   {item.menuItem.photo ? (
                     <img src={item.menuItem.photo} alt={item.menuItem.name} className="order-product-photo" />
                   ) : (
                     <span className="order-product-fallback">{item.menuItem.name.charAt(0)}</span>
                   )}
+                  </button>
                   <span className="order-product-name">{item.menuItem.name}</span>
                 </td>
                 <td>

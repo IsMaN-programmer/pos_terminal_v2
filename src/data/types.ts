@@ -44,6 +44,7 @@ export interface OrderItem {
   comment?: string
   markCodes?: string[]
   dishBindings?: DishBinding[]
+  printerId?: string
 }
 export interface Order {
   id: string
@@ -86,6 +87,7 @@ export interface KitchenItem {
   status: 'sent' | 'preparing' | 'ready' | 'waiting'
   sub?: boolean
   rest?: boolean
+  printerId?: string
 }
 
 export interface ServiceCall {

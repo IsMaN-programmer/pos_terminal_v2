@@ -1,12 +1,11 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import { dataStore } from '../services/dataStore'
 import type { KitchenItem, OrderItem } from '../data/types'
 import { KitchenIcon, PlateIcon } from './Icons'
 import SpecificKitchenModal from './SpecificKitchenModal'
 import PrintLoadingModal from './PrintLoadingModal'
 import type { PaperSize } from '../utils/receiptHtml'
-import { resolveLogicalPrinter } from '../utils/printService'
-import { runKitchenPrint } from '../utils/kitchenPrint'
+import { prepareKitchenPrints, runKitchenPrints, type KitchenPrintTask } from '../utils/kitchenPrint'
 import { useT, locale } from '../i18n'
 
 function getPhoto(name: string): string | undefined {
@@ -32,6 +31,8 @@ interface SendToKitchenProps {
   onContinue?: () => void
   onCancelOrder?: () => void
   onPrint: (printed?: KitchenItem[]) => void
+  onPrinted: (printed: KitchenItem[]) => void
+  onShowToast?: (message: string) => void
   tableLabel?: string
   guestCount?: number
   orderComment?: string
@@ -54,7 +55,7 @@ function loadButtons(): string[] {
 }
 
 export default function SendToKitchen({
-  items, printItems, orderItems, onBack, onContinue, onCancelOrder, onPrint,
+  items, printItems, orderItems, onBack, onContinue, onCancelOrder, onPrint, onPrinted, onShowToast,
   tableLabel, guestCount, orderComment, orderTags, orderModifiers, embed,
 }: SendToKitchenProps) {
   const t = useT()
@@ -62,8 +63,8 @@ export default function SendToKitchen({
   const [excluded, setExcluded] = useState<Set<number>>(new Set())
   const [showCancelModal, setShowCancelModal] = useState(false)
   const [specificKitchen, setSpecificKitchen] = useState<string | null>(null)
-  const [printing, setPrinting] = useState<{ items: KitchenItem[]; kitchenName: string; printer?: string; paperSize?: PaperSize; specific?: boolean } | null>(null)
-  const [printerError, setPrinterError] = useState('')
+  const [printing, setPrinting] = useState<{ tasks: KitchenPrintTask[]; specific?: boolean } | null>(null)
+  const preparingPrint = useRef(false)
   const actionButtons = loadButtons()
 
   function toggleExclude(id: number) {
@@ -79,15 +80,15 @@ export default function SendToKitchen({
   const someExcluded = excluded.size > 0 && excluded.size < items.length
 
   async function handleSend() {
+    if (printing || preparingPrint.current) return
     const toSend = (printItems || items).filter(i => !excluded.has(i.id))
     if (toSend.length === 0) return
-    const printer = await resolveLogicalPrinter('kitchen')
-    if (!printer) {
-      setPrinterError(t('Выберите принтер для кухни в настройках', 'Sozlamalarda oshxona printerni tanlang', 'Select kitchen printer in Settings'))
-      return
-    }
-    setPrinterError('')
-    setPrinting({ items: toSend, kitchenName: t('КУХНЯ', 'OSHXONA', 'KITCHEN') })
+    preparingPrint.current = true
+    try {
+      const tasks = await prepareKitchenPrints(toSend, t('КУХНЯ', 'OSHXONA', 'KITCHEN'))
+      setPrinting({ tasks })
+    } catch (error) { onShowToast?.(error instanceof Error ? error.message : String(error)) }
+    finally { preparingPrint.current = false }
   }
 
   const actionsPanel = (
@@ -212,24 +213,25 @@ export default function SendToKitchen({
         </div>
       )}
 
-      {printerError && <div className="kitchen-printer-error">{printerError}</div>}
-
       {printing && (
         <PrintLoadingModal
+          stayOnError
+          onError={error => { setPrinting(null); onShowToast?.(error instanceof Error ? error.message : String(error)) }}
+          onCancel={() => setPrinting(null)}
           loadingLabel={t('Печать...', 'Chop etilmoqda...', 'Printing...')}
           doneLabel={printing.specific ? t('Напечатано', 'Chop etildi', 'Printed') : t('Отправлено на кухню', 'Oshxonaga yuborildi', 'Sent to kitchen')}
-          task={() => runKitchenPrint(printing, {
+          task={() => runKitchenPrints(printing.tasks, {
             tableLabel: tableLabel || t('Стол', 'Stol', 'Table'),
             guestCount: guestCount || 2,
             orderComment,
             orderTags,
             orderModifiers,
             orderItems,
-          })}
+          }, printed => { if (!printing.specific) onPrinted(printed) })}
           onComplete={() => {
             const isSpecific = printing.specific
             setPrinting(null)
-            if (!isSpecific) onPrint(printing.items)
+            if (!isSpecific) onPrint()
           }}
         />
       )}
@@ -241,7 +243,7 @@ export default function SendToKitchen({
           onPrint={(selItems, printer, paperSize) => {
             setSpecificKitchen(null)
             if (!printer) return
-            setPrinting({ items: selItems, kitchenName: specificKitchen, printer, paperSize: paperSize as PaperSize, specific: true })
+            setPrinting({ tasks: [{ items: selItems, kitchenName: specificKitchen, printer, paperSize: paperSize as PaperSize, logical: 'direct' }], specific: true })
           }}
           onBack={() => setSpecificKitchen(null)}
         />

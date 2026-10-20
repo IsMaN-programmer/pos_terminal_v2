@@ -172,6 +172,8 @@ export default function MenuSelection({ onContinue, onBack, initialSelected, exi
           : (existing ? existing.quantity : 1)
         return {
           id: existing ? existing.id : idx + 1,
+          printerId: existing?.printerId,
+          comment: existing?.comment,
           menuItem: item,
           quantity: qty,
           unitPrice: item.price,

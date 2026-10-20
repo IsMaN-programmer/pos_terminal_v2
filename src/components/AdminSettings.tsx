@@ -7,6 +7,7 @@ import { getReceiptLogo, setReceiptLogo, resetReceiptLogo, resizeReceiptLogo } f
 import { setLang, useT, type Lang } from '../i18n'
 import NetworkSetup from './NetworkSetup'
 import BluetoothPrinterSelect from './BluetoothPrinterSelect'
+import ExtraPrinterSettings from './ExtraPrinterSettings'
 import { isNativeMobile } from '../services/capacitor'
 import { useNetworkStore } from '../services/networkSocket'
 import { saveNetworkPrinters, getNetworkStatus } from '../services/network'
@@ -270,7 +271,7 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
           <div style={{ background: '#fff', borderRadius: 12, padding: 24, boxShadow: '0 4px 14px rgba(0,0,0,0.12)' }}>
-            <h3 style={{ fontSize: 16, fontWeight: 700, color: '#1e293b', margin: '0 0 16px 0' }}>{t('Настройка печати', 'Chop etish sozlamalari', 'Print settings')}</h3>
+            <ExtraPrinterSettings disabled={isSlave} nativeMobile={nativeMobile} terminals={net.terminals} terminalName={net.terminalName} printerOptionsFor={printerOptionsFor}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             {isSlave && (
               <div style={{ padding: '12px 16px', borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 13, color: '#92400e' }}>
@@ -375,8 +376,9 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
                 </div>
               </div>
             </div>
-            <div className="admin-settings-divider" /></>}
+            </>}
           </div>
+            </ExtraPrinterSettings>
         </div>
 
         <div style={{ background: '#fff', borderRadius: 12, padding: 24, boxShadow: '0 4px 14px rgba(0,0,0,0.12)' }}>

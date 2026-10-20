@@ -39,6 +39,7 @@ export interface AddonSelection {
   quantity: number
   mode: 'general' | 'dish'
   bindings?: DishBinding[]
+  printerId?: string
 }
 
 export interface DishOption {

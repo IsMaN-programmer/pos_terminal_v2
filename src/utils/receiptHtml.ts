@@ -2,6 +2,7 @@ import { itemVat, vatLabel } from './vat'
 import { printReceiptNode } from './receiptPrint'
 import { getReceiptLogo } from './receiptLogo'
 import { tr } from '../i18n'
+import type { PrintDestination } from '../services/extraPrinters'
 
 export type PaperSize = '58' | '80'
 
@@ -238,7 +239,7 @@ export function buildKitchenReceiptHtml(data: KitchenReceiptData): string {
   `
 }
 
-export async function printReceiptHtml(printerName: string, html: string, paperSize: PaperSize, logical?: 'receipt' | 'kitchen' | 'waiter'): Promise<void> {
+export async function printReceiptHtml(printerName: string, html: string, paperSize: PaperSize, logical?: PrintDestination): Promise<void> {
   const wrapper = document.createElement('div')
   wrapper.style.position = 'absolute'
   wrapper.style.top = '0'

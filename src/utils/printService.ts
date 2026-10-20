@@ -5,6 +5,7 @@ const W80 = 48
 import { tr } from '../i18n'
 import { dataStore } from '../services/dataStore'
 import { posFetch } from '../services/mobileConnection'
+import type { PrintDestination } from '../services/extraPrinters'
 
 function width(paperSize: string): number {
   return paperSize === '80' ? W80 : W58
@@ -52,7 +53,7 @@ export async function getConnectedPrinters(): Promise<string[]> {
     .catch(() => [])
 }
 
-export async function printText(printerName: string, content: string, logical?: 'receipt' | 'kitchen' | 'waiter'): Promise<void> {
+export async function printText(printerName: string, content: string, logical?: PrintDestination): Promise<void> {
   const res = await posFetch('/api/print', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

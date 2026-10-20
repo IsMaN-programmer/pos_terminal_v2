@@ -34,6 +34,7 @@ const SHARED_KEYS = new Set([
   'pos_v2_printer_name',
   'pos_v2_kitchen_printer_name',
   'pos_v2_waiter_printer_name',
+  'pos_v2_extra_printers',
   'pos_v2_paper_size',
   'pos_v2_kitchen_paper_size',
   'pos_v2_company_name',
@@ -63,6 +64,7 @@ const SHARED_KEYS = new Set([
 ])
 
 const IMMEDIATE_KEYS = new Set([
+  'pos_v2_extra_printers',
   'pos_v2_fiscal_queue',
   'pos_v2_shift_open',
   'pos_v2_shift_info',

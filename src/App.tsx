@@ -10,7 +10,8 @@ import OrderWindow from './components/OrderWindow'
 import SendToKitchen from './components/SendToKitchen'
 import WaiterMenu from './components/WaiterMenu'
 import WaiterOrders from './components/WaiterOrders'
-import { buildKitchenItems } from './utils/kitchenItems'
+import { addKitchenSent, buildKitchenItems, type SentCount } from './utils/kitchenItems'
+import { loadExtraPrinters } from './services/extraPrinters'
 import { isOrderOwnedBy, migrateOrderOwners, orderOwnerForSave } from './utils/orderOwnership'
 
 import OrderHistory from './components/OrderHistory'
@@ -140,7 +141,7 @@ function App() {
   const [tableOrders, setTableOrders] = useState<Record<number, TableOrderData>>(() => {
     try { return JSON.parse(dataStore.getItem('pos_v2_tableOrders') || '{}') } catch { return {} }
   })
-  const [kitchenSent, setKitchenSent] = useState<Record<number, { menuItemId: number; quantity: number }[]>>(() => {
+  const [kitchenSent, setKitchenSent] = useState<Record<number, SentCount[]>>(() => {
     try { return JSON.parse(dataStore.getItem('pos_v2_kitchen_sent') || '{}') } catch { return {} }
   })
   const [tables, setTables] = useState<Table[]>(() => {
@@ -523,25 +524,26 @@ function App() {
     } catch {}
   }
 
+  const handleKitchenProgress = useCallback((printed: KitchenItem[]) => {
+    if (!selectedTable || !printed.length) return
+    saveCurrentOrder()
+    setKitchenSent(prev => ({ ...prev, [selectedTable.id]: addKitchenSent(prev[selectedTable.id] || [], printed) }))
+    setTables(prev => prev.map(t => t.id === selectedTable.id ? { ...t, status: 'ordered' as const } : t))
+  }, [selectedTable, saveCurrentOrder])
+
   const handlePrint = useCallback((printed?: KitchenItem[]) => {
     showToast(tr('Чек отправился на кухню', 'Chek oshxonaga yuborildi', 'Order sent to kitchen'))
     if (selectedTable) {
       saveCurrentOrder()
       if (printed && printed.length > 0) {
-        setKitchenSent(prev => {
-          const map = new Map((prev[selectedTable.id] || []).map(p => [p.menuItemId, p.quantity]))
-          for (const it of printed) {
-            if (it.menuItemId != null) map.set(it.menuItemId, (map.get(it.menuItemId) || 0) + it.quantity)
-          }
-          return { ...prev, [selectedTable.id]: Array.from(map.entries()).map(([menuItemId, quantity]) => ({ menuItemId, quantity })) }
-        })
+        handleKitchenProgress(printed)
       }
       setTables(prev => prev.map(t =>
         t.id === selectedTable.id ? { ...t, status: 'ordered' as const } : t
       ))
     }
     setCurrentScreen('tables')
-  }, [selectedTable, showToast, saveCurrentOrder])
+  }, [selectedTable, showToast, saveCurrentOrder, handleKitchenProgress])
 
   const handleCancelOrder = useCallback(() => {
     if (!selectedTable) return
@@ -1004,6 +1006,7 @@ function App() {
               onGuestCountChange={setOrderGuestCount}
               onBack={() => { saveCurrentOrder(); setCurrentScreen('tables') }}
               onKitchenPrinted={handlePrint}
+              onKitchenProgress={handleKitchenProgress}
               onCancelOrder={userRole === 'waiter' ? handleCancelOrder : undefined}
               onReserveTable={userRole === 'waiter' ? handleReserveFromOrder : undefined}
               isReserved={userRole === 'waiter' && !!(selectedTable && tableBookings[selectedTable.id])}
@@ -1053,14 +1056,15 @@ function App() {
           />
         )
       case 'kitchen':
-        const { kitchenItems, kitchenPrintItems } = buildKitchenItems(
+        const { kitchenItems, routedPrintItems } = buildKitchenItems(
           orderItems,
-          selectedTable ? (kitchenSent[selectedTable.id] || []) : []
+          selectedTable ? (kitchenSent[selectedTable.id] || []) : [],
+          loadExtraPrinters()
         )
         return (
           <SendToKitchen
             items={kitchenItems}
-            printItems={kitchenPrintItems}
+            printItems={routedPrintItems}
             orderItems={orderItems}
             tableLabel={selectedTable?.name || MOCK_ORDER.tableName}
             guestCount={orderGuestCount}
@@ -1068,6 +1072,8 @@ function App() {
             onContinue={() => { saveCurrentOrder(); setCurrentScreen('payment') }}
             onCancelOrder={handleCancelOrder}
             onPrint={handlePrint}
+            onPrinted={handleKitchenProgress}
+            onShowToast={showToast}
             orderComment={orderComment}
             orderTags={orderTags}
             orderModifiers={orderModifiers}

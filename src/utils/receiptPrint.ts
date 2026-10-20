@@ -1,5 +1,6 @@
 import { toPng } from 'html-to-image'
 import { posFetch } from '../services/mobileConnection'
+import type { PrintDestination } from '../services/extraPrinters'
 
 export type PaperSize = '58' | '80'
 
@@ -76,7 +77,7 @@ export async function captureReceiptPng(node: HTMLElement): Promise<{ dataUrl: s
  * the printer reproduces exactly what's shown in the preview - correct width
  * for 58/80mm paper, real bold fonts, logo and QR code included.
  */
-export async function printReceiptNode(printerName: string, node: HTMLElement, paperSize: PaperSize, logical?: 'receipt' | 'kitchen' | 'waiter'): Promise<void> {
+export async function printReceiptNode(printerName: string, node: HTMLElement, paperSize: PaperSize, logical?: PrintDestination): Promise<void> {
   const { dataUrl, widthPx, heightPx } = await captureReceiptPng(node)
 
   const res = await posFetch('/api/print-image', {

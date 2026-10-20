@@ -3600,3 +3600,41 @@ input[type=number].modal-input { -moz-appearance: textfield; }
   .orders-screen .orders-stage-btns { padding: 12px 14px; }
   .orders-screen .orders-stage-btns .kitchen-action-btn { min-height: 48px; font-size: 14px; }
 }
+.printer-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.printer-settings-heading h3 { font-size: 16px; font-weight: 700; color: #1e293b; margin: 0; }
+.printer-settings-heading .extra-printer-add { flex: 0 0 auto; min-height: 40px; padding: 10px 16px; font-size: 13px; border-radius: 7px; }
+.extra-printer-settings { margin-top: 20px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+.extra-printer-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; font-weight: 600; color: #1e293b; margin-bottom: 12px; }
+.extra-printer-heading > span { overflow-wrap: anywhere; }
+.extra-printer-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.extra-printer-actions button { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; color: #64748b; cursor: pointer; }
+.dish-printer-modal { position: relative; }
+.dish-printer-modal .extra-printer-heading { padding-right: 24px; }
+.dish-printer-close { position: absolute; top: 8px; right: 8px; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border: none; background: transparent; color: #64748b; font-size: 28px; line-height: 1; cursor: pointer; }
+.dish-printer-close:hover { color: #1e293b; }
+.extra-printer-actions svg { width: 18px; height: 18px; }
+.extra-printer-actions button:hover { background: #eff6ff; color: #2563eb; }
+.extra-printer-actions button.danger { color: #dc2626; }
+.extra-printer-actions button.danger:hover { background: #fef2f2; }
+.printer-name-modal, .dish-printer-modal { width: min(420px, calc(100vw - 32px)); box-sizing: border-box; }
+.modal-overlay.printer-modal-overlay { align-items: center; justify-content: center; padding: 20px; }
+.printer-modal-overlay > .confirm-modal { margin: auto; max-height: calc(100dvh - 40px); overflow-y: auto; flex-shrink: 0; }
+.printer-name-modal h3, .dish-printer-modal h3 { margin: 0 0 16px; font-size: 18px; overflow-wrap: anywhere; }
+.printer-name-modal label { display: block; margin-bottom: 8px; font-size: 13px; color: #64748b; }
+.printer-name-modal input { width: 100%; box-sizing: border-box; min-height: 44px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; margin-bottom: 16px; }
+.printer-name-modal input:focus { outline: 2px solid #bfdbfe; border-color: #3b82f6; }
+.dish-printer-modal h3 { margin-bottom: 0; }
+.dish-printer-choices { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow: auto; }
+.dish-printer-choice { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 15px 16px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; color: #1e293b; font: inherit; font-weight: 600; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.dish-printer-choice:hover { border-color: #93c5fd; background: #eff6ff; }
+.dish-printer-choice.selected { border-color: #ef4444; background: #fef2f2; color: #dc2626; }
+.order-printer-photo { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; padding: 0; border: 2px solid transparent; border-radius: 10px; background: transparent; cursor: pointer; }
+.order-printer-photo.routed { border-color: #ef4444; box-shadow: 0 0 0 2px #fecaca; }
+.order-printer-photo:disabled { cursor: default; }
+.order-printer-photo:focus-visible { outline: 2px solid #3b82f6; outline-offset: 3px; }
+.order-printer-photo > .order-product-photo, .order-printer-photo > .order-product-fallback { display: flex !important; }
+@media (max-width: 640px) {
+  .printer-settings-heading { align-items: flex-start; }
+  .printer-settings-heading .extra-printer-add { max-width: 50%; white-space: normal; }
+  .order-printer-photo { border-radius: 8px; }
+}

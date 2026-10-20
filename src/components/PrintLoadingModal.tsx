@@ -8,9 +8,11 @@ interface PrintLoadingModalProps {
   onCancel?: () => void
   loadingLabel?: string
   doneLabel?: string
+  stayOnError?: boolean
+  onError?: (error: unknown) => void
 }
 
-export default function PrintLoadingModal({ task, onComplete, onCancel, loadingLabel, doneLabel }: PrintLoadingModalProps) {
+export default function PrintLoadingModal({ task, onComplete, onCancel, loadingLabel, doneLabel, stayOnError, onError }: PrintLoadingModalProps) {
   const t = useT()
   const [state, setState] = useState<'loading' | 'done'>('loading')
   const startedRef = useRef(false)
@@ -21,7 +23,8 @@ export default function PrintLoadingModal({ task, onComplete, onCancel, loadingL
     startedRef.current = true
     task()
       .catch(e => {
-        if (isNativeMobile()) { setError(e instanceof Error ? e.message : 'Ошибка печати'); return false }
+        if (onError) { onError(e); return false }
+        if (isNativeMobile() || stayOnError) { setError(e instanceof Error ? e.message : 'Ошибка печати'); return false }
         console.error('Ошибка при создании чека:', e)
         alert(tr('Ошибка: ' + (e instanceof Error ? e.message : 'неизвестная ошибка'), 'Xato: ' + (e instanceof Error ? e.message : "noma'lum xato")))
       })
