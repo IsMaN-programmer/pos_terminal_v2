@@ -2226,6 +2226,7 @@ input[type=number].modal-input { -moz-appearance: textfield; }
 }
 .admin-table td { padding: 18px 24px; font-size: 15px; border-bottom: 1px solid #f1f5f9; color: #1e293b; word-break: break-word; }
 .admin-table tr:last-child td { border-bottom: none; }
+.admin-table th:first-child, .admin-table td:first-child { white-space: nowrap; word-break: normal; min-width: 44px; }
 
 .admin-role-badge {
   padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600;
