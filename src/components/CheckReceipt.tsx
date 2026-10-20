@@ -12,6 +12,7 @@ import { formatFiscalReceipt, printText, resolveLogicalPrinter } from '../utils/
 import { getReceiptLogo } from '../utils/receiptLogo'
 import { useT, tr, locale } from '../i18n'
 import { buildCabinetReceiptPayload, queueCabinetReceipt, sendCabinetReceipt } from '../services/receiptSync'
+import { receiptVat, receiptVatItems, snapshotOrderItems } from '../utils/vat'
 
 const ORDER_COUNTER_KEY = 'pos_v2_order_counter'
 const PAPER_KEY = 'pos_v2_paper_size'
@@ -192,7 +193,7 @@ export default function CheckReceipt({
     ? Math.round(totalSum * discountPercent / 100)
     : discountAmount
   const qqsBase = totalSum + serviceAmount - discountValue
-  const qqsAmount = Math.round(qqsBase * 12 / 100)
+  const qqsAmount = Math.round(receiptVat(items, serviceAmount, discountValue))
   const итого = qqsBase
 
   const now = new Date()
@@ -226,26 +227,17 @@ export default function CheckReceipt({
   }
 
   function buildFiscalPayload(orderNum: number, loc: { latitude: string; longitude: string } | null): any {
-    const totalSvc = serviceAmount
-    const totalDisc = discountValue
-    const sumTotals = items.reduce((s, i) => s + i.total, 0)
+    const taxes = receiptVatItems(items, serviceAmount, discountValue)
     const fdItems: any[] = []
     const cabinetProducts: any[] = []
     let stockGoods: any[] = []
     try { stockGoods = JSON.parse(dataStore.getItem('pos_v2_stock_goods') || '[]') } catch {}
     const receiptId = isNativeMobile() ? nativeReceiptIdRef.current : `CHK-${orderNum}-${Date.now()}`
-    let remainingService = totalSvc
-    let remainingDiscount = totalDisc
     items.forEach((i, itemIndex) => {
-      const prop = sumTotals > 0 ? i.total / sumTotals : 1 / items.length
-      const isLastItem = itemIndex === items.length - 1
-      const itemSvc = isLastItem ? remainingService : Math.round(totalSvc * prop)
-      const itemDisc = isLastItem ? remainingDiscount : Math.round(totalDisc * prop)
-      remainingService -= itemSvc
-      remainingDiscount -= itemDisc
+      const tax = taxes[itemIndex]
       const base = {
         Name: i.menuItem.name.slice(0, 72),
-        VATPercent: 12,
+        VATPercent: tax.vatPercent,
         SPIC: i.menuItem.mxik || '09901001001000000',
         PackageCode: String(i.menuItem.unitCode || '0'),
         Units: Number(i.menuItem.unitCode) || 1,
@@ -263,9 +255,9 @@ export default function CheckReceipt({
         packageName: i.menuItem.unit || stockGood?.unit || '',
         perAmount: 1,
       }
-      const sumPrice = i.total * 100 + itemSvc * 100
-      const sumVat = Math.round(sumPrice * 12 / 100)
-      const sumDisc = itemDisc * 100
+      const sumPrice = tax.grossTiyin
+      const sumVat = tax.vatTiyin
+      const sumDisc = tax.discountTiyin
       if (codes.length <= 1) {
         const fdItem = {
           ...base,
@@ -345,6 +337,7 @@ export default function CheckReceipt({
       _receiptTypeId: 0,
       _operationTypeId: 0,
       _cabinetProducts: cabinetProducts,
+      _vatIncludedAfterDiscount: true,
     }
   }
 
@@ -469,10 +462,7 @@ export default function CheckReceipt({
       orgName: orgName || '—', orgAddress: orgAddress || '', orgPhone: orgPhone || '',
       orgStir: orgStir || '—', dateStr: receiptDateStr, timeStr: receiptTimeStr, orderNum,
       tableLabel: tableName, guestCount, staffName, roleLabel, shiftNumber,
-      items: items.map(i => ({
-        name: i.menuItem.name, quantity: i.quantity,
-        unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik || '', markCodes: i.markCodes,
-      })),
+      items: snapshotOrderItems(items, serviceAmount, discountValue),
       totalSum, serviceAmount, servicePercent,
       discountValue, qqsAmount, итого,
       selectedMethod: selectedMethod ? methodLabel[selectedMethod] : t('Не выбран', 'Tanlanmagan', 'Not selected'),
@@ -488,10 +478,7 @@ export default function CheckReceipt({
           orgName: orgName || '—', orgAddress: orgAddress || '', orgPhone: orgPhone || '',
           orgStir: orgStir || '—', dateStr: receiptDateStr, timeStr: receiptTimeStr, orderNum,
           tableLabel: tableName, guestCount, staffName, roleLabel, shiftNumber,
-          items: items.map(i => ({
-            name: i.menuItem.name, quantity: i.quantity,
-            unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik || '', markCodes: i.markCodes,
-          })),
+          items: snapshotOrderItems(items, serviceAmount, discountValue),
           totalSum, serviceAmount, servicePercent,
           discountValue, qqsAmount, итого,
           selectedMethod: selectedMethod ? methodLabel[selectedMethod] : t('Не выбран', 'Tanlanmagan', 'Not selected'),
@@ -617,7 +604,7 @@ export default function CheckReceipt({
                     <span style={{ fontWeight: 700, color: discountValue > 0 ? '#ef4444' : '#1e293b' }}>{discountValue > 0 ? `−${discountValue.toLocaleString()}` : '0'} {t('сум', 'so\'m', 'sum')}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span style={{ color: '#555' }}>QQS (12%)</span>
+                    <span style={{ color: '#555' }}>QQS</span>
                     <span style={{ fontWeight: 700 }}>{qqsAmount.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
                   </div>
                 </div>

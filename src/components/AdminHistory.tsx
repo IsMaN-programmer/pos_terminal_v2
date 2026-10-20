@@ -1,3 +1,4 @@
+import { entryQqs } from '../utils/historyTotals'
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import type { HistoryEntry } from '../data/types'
 import { CalendarIcon, TableIcon, FoodIcon } from './Icons'
@@ -171,13 +172,7 @@ export default function AdminHistory({ history: allHistory = [] }: AdminHistoryP
     }
   }
 
-  const qqsAmount = (e: HistoryEntry) => {
-    const service = Math.round(e.total * (e.servicePercent || 0) / 100)
-    const disc = e.discountType === 'percent'
-      ? Math.round(e.total * (e.discountPercent || 0) / 100)
-      : (e.discountAmount || 0)
-    return Math.round((e.total + service - disc) * 12 / 100)
-  }
+  const qqsAmount = entryQqs
   const entryItogo = (e: HistoryEntry) => {
     const service = Math.round(e.total * (e.servicePercent || 0) / 100)
     const disc = e.discountType === 'percent'
@@ -411,7 +406,7 @@ export default function AdminHistory({ history: allHistory = [] }: AdminHistoryP
                     {activeEntry.discountType === 'percent' ? `${activeEntry.discountPercent}%` : `${activeEntry.discountAmount?.toLocaleString()} ${t('сум', 'so\'m', 'sum')}`}
                   </span></div>
                 ) : null}
-                <div className="hp-row"><span className="hp-label">QQS (12%):</span><span className="hp-value">{qqsAmount(activeEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
+                <div className="hp-row"><span className="hp-label">QQS:</span><span className="hp-value">{qqsAmount(activeEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
                 <div className="orders-panel-total hp-total">
                   <span className="orders-panel-total-label">{t('ИТОГО:', 'JAMI:', 'TOTAL:')}</span>
                   <span className="orders-panel-total-value">{entryItogo(activeEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>

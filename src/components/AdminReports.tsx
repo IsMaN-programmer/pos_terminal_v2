@@ -10,7 +10,7 @@ import { resolveLogicalPrinter, printText, formatFiscalReceipt } from '../utils/
 import { fetchCabinetReceiptHistory, fetchCabinetReceiptItems } from '../services/receiptSync'
 import { claimAutoCabinetSync } from '../services/autoCabinetSync'
 import sheetIcon from '../assets/icons/sheet.png'
-import { entryItogo, entryQqs } from '../utils/historyTotals'
+import { entryItogo, entryQqs, entryReceiptItems } from '../utils/historyTotals'
 
 const PAPER_KEY = 'pos_v2_paper_size'
 
@@ -31,6 +31,7 @@ interface ApiReceiptItem {
   saleCount: number
   totalPrice: number
   vatSum: number
+  vatPercent?: number
   mxikCode: string
 }
 
@@ -237,7 +238,7 @@ const current = local[matchIndex]
     const items = detailItems
       ? detailItems.map(it => ({ name: it.productName, mxik: it.mxikCode || '', price: it.salePrice, qty: it.saleCount, total: it.totalPrice }))
       : (e.items || []).map(it => ({ name: it.name, mxik: it.mxik || '', price: it.unitPrice, qty: it.quantity, total: it.total }))
-    const vat = Math.round(e.total * 12 / 112)
+    const vat = entryQqs(e)
     const discount = e.discountAmount
       ? `${e.discountAmount.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}`
       : e.discountPercent ? `${e.discountPercent}%` : tr('0 сум', '0 so\'m', '0 sum')
@@ -303,7 +304,7 @@ const current = local[matchIndex]
     </tbody>
   </table>
   <div class="totals">
-    <div><span>QQS (12%):</span><span>${vat.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span></div>
+    <div><span>QQS:</span><span>${vat.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span></div>
     <div><span>${tr('Скидка:', 'Chegirma:', 'Discount:')}</span><span>${escapeHtml(discount)}</span></div>
     <div><span>${tr('Сервис:', 'Xizmat:', 'Service charge:')}</span><span>${escapeHtml(service)}</span></div>
     <div class="grand"><span>${tr('Сумма оплаты', 'To\'lov summasi', 'Payment amount')}</span><span>${e.total.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span></div>
@@ -326,8 +327,8 @@ const current = local[matchIndex]
       }
       const paperSize: PaperSize = ((dataStore.getItem(PAPER_KEY) as PaperSize) || '58')
       const items = (detailItems && detailItems.length > 0
-        ? detailItems.map(it => ({ name: it.productName, mxik: it.mxikCode || '', quantity: it.saleCount, unitPrice: it.salePrice, total: it.totalPrice }))
-        : (e.items || []).map(i => ({ name: i.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total, mxik: i.mxik || '' })))
+        ? detailItems.map(it => ({ name: it.productName, mxik: it.mxikCode || '', quantity: it.saleCount, unitPrice: it.salePrice, total: it.totalPrice, vatPercent: it.vatPercent, vatSum: it.vatSum }))
+        : entryReceiptItems(e))
       const totalSum = e.total
       const servicePercent = e.servicePercent || 0
       const serviceAmount = Math.round(totalSum * servicePercent / 100)
@@ -335,7 +336,7 @@ const current = local[matchIndex]
         ? Math.round(totalSum * (e.discountPercent || 0) / 100)
         : (e.discountAmount || 0)
       const qqsBase = totalSum + serviceAmount - discountValue
-      const qqsAmount = Math.round(qqsBase * 12 / 100)
+      const qqsAmount = entryQqs(e)
       const итого = qqsBase
       const [dateStr, timeStr] = e.timestamp.split(' ')
       const orderNum = e.receiptSeq || history.indexOf(e) + 1
@@ -626,7 +627,7 @@ const current = local[matchIndex]
             <div className="rd-meta">
               <div className="rd-meta-line"><span>{t('Дата:', 'Sana:', 'Date:')}</span><span>{detailEntry.timestamp}</span></div>
               <div className="rd-meta-line"><span>{t('Тип заказа:', 'Buyurtma turi:', 'Order type:')}</span><span className={`hist-order-type${detailEntry.status === 'paid' ? ' green' : ''}`}>{ORDER_TYPE_LABELS[detailEntry.status] || detailEntry.status}</span></div>
-              <div className="rd-meta-line"><span>QQS (12%):</span><span>{entryQqs(detailEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
+              <div className="rd-meta-line"><span>QQS:</span><span>{entryQqs(detailEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
               <div className="rd-meta-line"><span>{t('Скидка:', 'Chegirma:', 'Discount:')}</span><span>{detailEntry.discountAmount ? `${detailEntry.discountAmount.toLocaleString()} ${t('сум', 'so\'m', 'sum')}` : detailEntry.discountPercent ? `${detailEntry.discountPercent}%` : t('0 сум', '0 so\'m', '0 sum')}</span></div>
               {detailEntry.servicePercent ? (
                 <div className="rd-meta-line"><span>{t(`Сервис (${detailEntry.servicePercent}%):`, `Xizmat (${detailEntry.servicePercent}%):`, `Service (${detailEntry.servicePercent}%):`)}</span><span>{Math.round(detailEntry.total * detailEntry.servicePercent / 100).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>

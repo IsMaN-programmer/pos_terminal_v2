@@ -1,3 +1,4 @@
+import { itemVat, vatLabel } from './vat'
 import { printReceiptNode } from './receiptPrint'
 import { getReceiptLogo } from './receiptLogo'
 import { tr } from '../i18n'
@@ -5,7 +6,7 @@ import { tr } from '../i18n'
 export type PaperSize = '58' | '80'
 
 interface ItemData {
-  name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[]
+  name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[]; vatPercent?: number; vatSum?: number
 }
 
 interface BaseReceiptData {
@@ -30,7 +31,7 @@ function escHtml(s: string | number): string {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-const TAX_TYPE = 'QQS 12%'
+const TAX_TYPE = 'QQS'
 
 function markingHtml(item: ItemData): string {
   if (!item.markCodes || item.markCodes.length === 0) return ''
@@ -45,7 +46,7 @@ export function buildAvansReceiptHtml(data: AvansReceiptData): string {
         <span class="ac-item-name">${escHtml(item.name)}</span>
         <span class="ac-item-right">${item.quantity} x ${item.unitPrice.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span>
       </div>
-      <div class="ac-item-tax">${TAX_TYPE}: ${Math.round(item.total * 12 / 100).toLocaleString()}</div>
+      <div class="ac-item-tax">${vatLabel(item)}: ${Math.round(itemVat(item)).toLocaleString()}</div>
       <div class="ac-item-mxik">MXIK: ${escHtml(item.mxik || '09901001001000000')}</div>
       ${markingHtml(item)}
     </div>
@@ -92,7 +93,7 @@ export function buildFiscalReceiptHtml(data: FiscalReceiptData, qrImgSrc: string
         <span class="ac-item-name">${escHtml(item.name)}</span>
         <span class="ac-item-right">${item.quantity} x ${item.unitPrice.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span>
       </div>
-      <div class="ac-item-tax">${TAX_TYPE}: ${Math.round(item.total * 12 / 100).toLocaleString()}</div>
+      <div class="ac-item-tax">${vatLabel(item)}: ${Math.round(itemVat(item)).toLocaleString()}</div>
       <div class="ac-item-mxik">MXIK: ${escHtml(item.mxik || '09901001001000000')}</div>
       ${markingHtml(item)}
     </div>
@@ -167,7 +168,7 @@ export function buildFiscalReceiptHtml(data: FiscalReceiptData, qrImgSrc: string
         <span style="font-weight:700;color:#000">${discountDisplay} ${tr('сум', 'so\'m', 'sum')}</span>
       </div>
       <div style="display:flex;justify-content:space-between;font-size:12px">
-        <span style="font-weight:700;color:#000">QQS (12%)</span>
+        <span style="font-weight:700;color:#000">QQS</span>
         <span style="font-weight:700;color:#000">${data.qqsAmount.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span>
       </div>
     </div>

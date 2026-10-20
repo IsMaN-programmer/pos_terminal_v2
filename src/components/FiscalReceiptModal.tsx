@@ -1,3 +1,4 @@
+import { itemVat, snapshotOrderItems, vatPercent } from '../utils/vat'
 import { useState, useEffect, useRef } from 'react'
 import { dataStore } from '../services/dataStore'
 import QRCode from 'qrcode'
@@ -36,7 +37,7 @@ interface FiscalReceiptModalProps {
   onBack: () => void
 }
 
-const TAX_TYPE = 'QQS 12%'
+const TAX_TYPE = 'QQS'
 
 export default function FiscalReceiptModal({
   orderItems, tableLabel, guestCount, orderNum, staffName, userRole,
@@ -125,14 +126,14 @@ export default function FiscalReceiptModal({
           <div className="ac-divider solid" />
 
           <div className="ac-items">
-            {orderItems.map(item => (
+            {snapshotOrderItems(orderItems, serviceAmount, discountValue).map(item => (
               <div key={item.id} className="ac-item">
                 <div className="ac-item-line">
-                  <span className="ac-item-name">{item.menuItem.name}</span>
+                  <span className="ac-item-name">{item.name}</span>
                   <span className="ac-item-right">{item.quantity} x {item.unitPrice.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
                 </div>
-                <div className="ac-item-tax">{TAX_TYPE}: {Math.round(item.total * 12 / 100).toLocaleString()}</div>
-                <div className="ac-item-mxik">MXIK: {item.menuItem.mxik || '09901001001000000'}</div>
+                <div className="ac-item-tax">QQS {vatPercent(item)}%: {Math.round(itemVat(item)).toLocaleString()}</div>
+                <div className="ac-item-mxik">MXIK: {item.mxik || '09901001001000000'}</div>
               </div>
             ))}
           </div>
@@ -153,7 +154,7 @@ export default function FiscalReceiptModal({
               <span style={{ fontWeight: 700, color: discountValue > 0 ? '#ef4444' : '#000' }}>{discountValue > 0 ? `−${discountValue.toLocaleString()}` : '0'} {t('сум', 'so\'m', 'sum')}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-              <span style={{ fontWeight: 700, color: '#000' }}>QQS (12%)</span>
+              <span style={{ fontWeight: 700, color: '#000' }}>QQS</span>
               <span style={{ fontWeight: 700, color: '#000' }}>{qqsAmount.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
             </div>
           </div>
@@ -222,10 +223,7 @@ export default function FiscalReceiptModal({
                     orgStir: orgStir || '—', dateStr, timeStr, orderNum,
                     tableLabel, guestCount, staffName,
                     roleLabel: ROLE_LABELS[userRole] || userRole,
-                    items: orderItems.map(i => ({
-                      name: i.menuItem.name, quantity: i.quantity,
-                      unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik || '',
-                    })),
+                    items: snapshotOrderItems(orderItems, serviceAmount, discountValue),
                     totalSum, serviceAmount, servicePercent,
                     discountValue, qqsAmount, итого,
                     selectedMethod: selectedMethod ? methodLabel[selectedMethod] : t('Не выбран', 'Tanlanmagan', 'Not selected'),

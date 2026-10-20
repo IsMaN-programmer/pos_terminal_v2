@@ -1,3 +1,4 @@
+import { itemVat, vatLabel } from './vat'
 const W58 = 32
 const W80 = 48
 
@@ -106,7 +107,7 @@ export function formatAvansReceipt(data: {
   orgName: string; orgAddress: string; orgPhone: string; orgStir: string
   dateStr: string; timeStr: string; orderNum: number
   tableLabel: string; guestCount: number; staffName: string; roleLabel: string
-  items: Array<{ name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[] }>
+  items: Array<{ name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[]; vatPercent?: number; vatSum?: number }>
   total: number; vat: number; fmTerminalId: string; shiftNumber: string
 }, paperSize: string): string {
   const W = width(paperSize)
@@ -127,7 +128,7 @@ export function formatAvansReceipt(data: {
   for (const item of data.items) {
     const line = item.name + '  ' + item.quantity + ' x ' + item.unitPrice.toLocaleString()
     r.push(line.length > W ? line.slice(0, W - 1) + '…' : line)
-    r.push(lr('', 'QQS 12%: ' + Math.round(item.total * 12 / 100).toLocaleString(), W))
+    r.push(lr(vatLabel(item) + ':', Math.round(itemVat(item)).toLocaleString(), W))
     if (item.markCodes && item.markCodes.length > 0) {
       r.push(tr('Маркировка:', 'Markirovka:', 'Labeling:'))
       for (const c of item.markCodes) {
@@ -138,7 +139,7 @@ export function formatAvansReceipt(data: {
 
   r.push(sep('-', W))
   r.push(lr(tr('ИТОГО:', 'JAMI:', 'TOTAL:'), data.total.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
-  r.push(lr('QQS 12%:', data.vat.toLocaleString(), W))
+  r.push(lr('QQS:', data.vat.toLocaleString(), W))
   if (data.fmTerminalId) {
     r.push(sep('-', W))
     r.push(lr(tr('Терминал ID:', 'Terminal ID:', 'Terminal ID:'), data.fmTerminalId, W))
@@ -154,7 +155,7 @@ export function formatFiscalReceipt(data: {
   orgName: string; orgAddress: string; orgPhone: string; orgStir: string
   dateStr: string; timeStr: string; orderNum: number
   tableLabel: string; guestCount: number; staffName: string; roleLabel: string
-  items: Array<{ name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[] }>
+  items: Array<{ name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[]; vatPercent?: number; vatSum?: number }>
   totalSum: number; serviceAmount: number; servicePercent: number
   discountValue: number; qqsAmount: number; итого: number
   selectedMethod: string; splitAmounts?: { cash: number; card: number; uzqr: number } | null
@@ -178,6 +179,7 @@ export function formatFiscalReceipt(data: {
   for (const item of data.items) {
     const line = item.name + '  ' + item.quantity + ' x ' + item.unitPrice.toLocaleString()
     r.push(line.length > W ? line.slice(0, W - 1) + '…' : line)
+    r.push(lr(vatLabel(item) + ':', Math.round(itemVat(item)).toLocaleString(), W))
     if (item.markCodes && item.markCodes.length > 0) {
       r.push(tr('Маркировка:', 'Markirovka:', 'Labeling:'))
       for (const c of item.markCodes) {
@@ -192,7 +194,7 @@ export function formatFiscalReceipt(data: {
   if (data.discountValue > 0) {
     r.push(lr(tr('Скидка', 'Chegirma', 'Discount'), '-' + data.discountValue.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
   }
-  r.push(lr('QQS (12%)', data.qqsAmount.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
+  r.push(lr('QQS', data.qqsAmount.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
   r.push(sep('-', W))
   r.push(lr(tr('ИТОГО:', 'JAMI:', 'TOTAL:'), data.итого.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
 

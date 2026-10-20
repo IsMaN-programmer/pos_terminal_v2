@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import type { OrderItem } from '../data/types'
 import { useT, tr, locale } from '../i18n'
 import UzQrDialog from './UzQrDialog'
+import { receiptVat } from '../utils/vat'
 
 export interface CashierPaymentData {
   items: OrderItem[]
@@ -73,7 +74,7 @@ export default function CashierPayment({
     ? Math.round(totalSum * discountPercent / 100)
     : discountAmount
   const qqsBase = totalSum + serviceAmount - discountValue
-  const qqsAmount = Math.round(qqsBase * 12 / 100)
+  const qqsAmount = Math.round(receiptVat(items, serviceAmount, discountValue))
   const итого = qqsBase
 
   const now = new Date()
@@ -210,7 +211,7 @@ export default function CashierPayment({
                   <span className={`ps-value${discountValue > 0 ? ' ps-negative' : ''}`}>{discountValue > 0 ? `−${discountValue.toLocaleString()}` : '0'} {t('сум', 'so\'m', 'sum')}</span>
                 </div>
                 <div className="payment-summary-row">
-                  <span className="ps-label">QQS (12%)</span>
+                  <span className="ps-label">QQS</span>
                   <span className="ps-value">{qqsAmount.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
                 </div>
               </div>

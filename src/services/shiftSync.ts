@@ -2,6 +2,7 @@ import type { HistoryEntry } from '../data/types'
 import { dataStore } from './dataStore'
 import { isNativeMobile } from './capacitor'
 import { cabinetShiftId } from './receiptSync'
+import { entryVat } from '../utils/historyTotals'
 
 export const SHIFT_LOG_KEY = 'pos_v2_shift_log'
 
@@ -85,7 +86,7 @@ function paidTotal(entry: HistoryEntry): number {
 }
 
 function vatTotal(entry: HistoryEntry): number {
-  return Math.round(paidTotal(entry) * 12 / 100)
+  return entryVat(entry)
 }
 
 export function receiptShiftNumber(shift: SyncableShiftLogEntry): string {

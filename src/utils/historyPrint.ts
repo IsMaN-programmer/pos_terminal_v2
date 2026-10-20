@@ -1,3 +1,4 @@
+import { entryQqs, entryReceiptItems } from './historyTotals'
 import { dataStore } from '../services/dataStore'
 import type { HistoryEntry } from '../data/types'
 import QRCode from 'qrcode'
@@ -43,14 +44,7 @@ function entryDateTime(entry: HistoryEntry): { dateStr: string; timeStr: string 
 }
 
 function entryItems(entry: HistoryEntry) {
-  return (entry.items || []).map(i => ({
-    name: i.name,
-    quantity: i.quantity,
-    unitPrice: i.unitPrice,
-    total: i.total,
-    mxik: i.mxik || '',
-    markCodes: i.markCodes,
-  }))
+  return entryReceiptItems(entry)
 }
 
 export const NoPrinterError = 'NO_PRINTER'
@@ -62,7 +56,7 @@ export async function printAvansCopy(entry: HistoryEntry, orderNum: number): Pro
   const org = await fetchOrg()
   const { dateStr, timeStr } = entryDateTime(entry)
   const subtotal = entry.total
-  const vat = Math.round(subtotal * 12 / 100)
+  const vat = entryQqs(entry)
   const roleLabel = ROLE_LABELS[entry.createdByRole || ''] || entry.createdByRole || ''
 
   const data = {
@@ -98,7 +92,7 @@ export async function printFiscalCopy(entry: HistoryEntry, orderNum: number): Pr
     ? Math.round(totalSum * (entry.discountPercent || 0) / 100)
     : (entry.discountAmount || 0)
   const qqsBase = totalSum + serviceAmount - discountValue
-  const qqsAmount = Math.round(qqsBase * 12 / 100)
+  const qqsAmount = entryQqs(entry)
   const итого = qqsBase
 
   let qrImgSrc = ''

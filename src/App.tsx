@@ -1,3 +1,4 @@
+import { receiptVat, snapshotOrderItems } from './utils/vat'
 import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import Login from './Login'
 import PinScreen from './PinScreen'
@@ -172,6 +173,7 @@ function App() {
     const timer = setInterval(tick, FM_POLL_MS)
     return () => { cancelled = true; clearInterval(timer) }
   }, [phase, currentScreen, fmChange])
+
 
   const handleFmChangeConfirm = useCallback(() => {
     if (fmChange) saveFmBinding(fmChange.newFactoryId, fmChange.newTerminalId)
@@ -569,16 +571,7 @@ function App() {
         createdByName: staff?.name,
         guestCount: saved?.guestCount || orderGuestCount,
         shiftNumber: shiftNumberStr,
-        items: items.map(item => ({
-          id: item.id,
-          name: item.menuItem.name,
-          quantity: item.quantity,
-          unitPrice: item.unitPrice,
-          total: item.total,
-          mxik: item.menuItem.mxik,
-          photo: item.menuItem.photo,
-          markCodes: item.markCodes,
-        })),
+        items: snapshotOrderItems(items),
       }, ...prev])
     }
 
@@ -628,7 +621,7 @@ function App() {
         status: 'cancelled',
         createdByRole: userRole,
         createdByName: staff?.name,
-        items: items.map(i => ({ id: i.id, name: i.menuItem.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik, photo: i.menuItem.photo })),
+        items: snapshotOrderItems(items),
       }, ...prev])
     }
     setTableOrders(prev => ({ ...prev, [tableId]: { items: [], comment: '', tags: [], modifiers: [], guestCount: 1 } }))
@@ -717,7 +710,7 @@ function App() {
       status: 'sent',
       createdByRole: userRole,
       createdByName: staff?.name,
-      items: items.map(i => ({ id: i.id, name: i.menuItem.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik, ...(!isNativeMobile() ? { photo: i.menuItem.photo } : {}) })),
+      items: snapshotOrderItems(items).map(item => isNativeMobile() ? { ...item, photo: undefined } : item),
       servicePercent: 0,
       guestCount: saved?.guestCount || 1,
       shiftNumber: shiftNumberStr,
@@ -746,7 +739,7 @@ function App() {
         status: 'sent',
         createdByRole: userRole,
         createdByName: staff?.name,
-        items: orderItems.map(i => ({ id: i.id, name: i.menuItem.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik, photo: i.menuItem.photo, markCodes: i.markCodes })),
+        items: snapshotOrderItems(orderItems, Math.round(orderItems.reduce((sum, item) => sum + item.total, 0) * cpServicePercent / 100)),
         servicePercent: cpServicePercent,
         guestCount: orderGuestCount,
         shiftNumber: shiftNumberStr,
@@ -1197,7 +1190,8 @@ function App() {
                   createdByName: staff?.name,
                   guestCount: pd.guestCount,
                   shiftNumber: shiftNumberStr,
-                  items: pd.items.map(i => ({ id: i.id, name: i.menuItem.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik, photo: i.menuItem.photo, markCodes: i.markCodes })),
+                  items: snapshotOrderItems(pd.items, serviceTotal, discountTotal),
+                  vatSum: receiptVat(pd.items, serviceTotal, discountTotal),
                   discountType: pd.discountType,
                   discountPercent: pd.discountPercent,
                   discountAmount: pd.discountAmount,

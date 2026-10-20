@@ -16,6 +16,7 @@ export interface MenuItem {
   id: number
   name: string
   price: number
+  vatPercent?: number
   category: string
   unit?: string
   unitCode?: string
@@ -168,7 +169,8 @@ export interface HistoryEntry {
   createdByName?: string
   guestCount?: number
   shiftNumber?: string
-  items?: { id: number; name: string; quantity: number; unitPrice: number; total: number; mxik?: string; photo?: string; markCodes?: string[] }[]
+  items?: { id: number; name: string; quantity: number; unitPrice: number; total: number; mxik?: string; photo?: string; markCodes?: string[]; goodsId?: number; vatPercent?: number; vatSum?: number }[]
+  vatSum?: number
   discountType?: 'percent' | 'amount'
   discountPercent?: number
   discountAmount?: number

@@ -1,3 +1,4 @@
+import { entryVat } from '../utils/historyTotals'
 import { useState, useEffect } from 'react'
 import type { HistoryEntry } from '../data/types'
 import { dataStore } from '../services/dataStore'
@@ -31,15 +32,6 @@ function loadShiftLog(): ShiftLogEntry[] {
   try { return JSON.parse(dataStore.getItem(SHIFT_LOG_KEY) || '[]') } catch { return [] }
 }
 
-const VAT_PERCENT = 12
-
-function entryQqs(e: HistoryEntry): number {
-  const service = Math.round(e.total * (e.servicePercent || 0) / 100)
-  const disc = e.discountType === 'percent'
-    ? Math.round(e.total * (e.discountPercent || 0) / 100)
-    : (e.discountAmount || 0)
-  return Math.round((e.total + service - disc) * VAT_PERCENT / 100)
-}
 
 function entryItogo(e: HistoryEntry): number {
   const service = Math.round(e.total * (e.servicePercent || 0) / 100)
@@ -62,8 +54,9 @@ function shiftChecksFor(history: HistoryEntry[], shift: ShiftLogEntry): HistoryE
 
 function shiftVatFor(history: HistoryEntry[], shift: ShiftLogEntry): number {
   const checks = shiftChecksFor(history, shift)
-  if (checks.length === 0) return Math.round(shift.sales * VAT_PERCENT / 100)
-  return checks.reduce((s, e) => s + entryQqs(e), 0)
+  // Legacy shift totals have no per-item rate information.
+  if (checks.length === 0) return Math.round(shift.sales * 12 / 100)
+  return Math.round(checks.reduce((s, e) => s + entryVat(e), 0))
 }
 
 function shiftCashFor(history: HistoryEntry[], shift: ShiftLogEntry): number {

@@ -1,3 +1,4 @@
+import { itemVat, receiptVat, snapshotOrderItems, vatPercent } from '../utils/vat'
 import { useState, useEffect, useRef } from 'react'
 import { dataStore } from '../services/dataStore'
 import type { OrderItem } from '../data/types'
@@ -39,7 +40,7 @@ export default function AvansCheckModal({
   const [orgPhone, setOrgPhone] = useState(getCompanyPhone)
   const [printing, setPrinting] = useState(false)
   const receiptRef = useRef<HTMLDivElement>(null)
-  const TAX_TYPE = 'QQS 12%'
+  const TAX_TYPE = 'QQS'
 
   useEffect(() => {
     ;(async () => {
@@ -75,7 +76,7 @@ export default function AvansCheckModal({
   const timeStr = now.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
   const subtotal = orderItems.reduce((s, i) => s + i.total, 0)
-  const vat = Math.round(subtotal * 12 / 100)
+  const vat = Math.round(receiptVat(orderItems))
   const total = subtotal
 
   return (
@@ -116,7 +117,7 @@ export default function AvansCheckModal({
                   <span className="ac-item-name">{item.menuItem.name}</span>
                   <span className="ac-item-right">{item.quantity} x {item.unitPrice.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
                 </div>
-                <div className="ac-item-tax">{TAX_TYPE}: {Math.round(item.total * 12 / 100).toLocaleString()}</div>
+                <div className="ac-item-tax">QQS {vatPercent(item)}%: {Math.round(itemVat(item)).toLocaleString()}</div>
                 <div className="ac-item-mxik">MXIK: {item.menuItem.mxik || '09901001001000000'}</div>
               </div>
             ))}
@@ -162,10 +163,7 @@ export default function AvansCheckModal({
                     dateStr, timeStr, orderNum,
                     tableLabel, guestCount, staffName,
                     roleLabel: ROLE_LABELS[userRole] || userRole,
-                    items: orderItems.map(i => ({
-                      name: i.menuItem.name, quantity: i.quantity,
-                      unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik || '',
-                    })),
+                    items: snapshotOrderItems(orderItems),
                     total, vat, fmTerminalId, shiftNumber,
                   }, paperSize)
                   await printText(printer, text, 'waiter')

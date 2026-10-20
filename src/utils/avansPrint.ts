@@ -1,3 +1,4 @@
+import { receiptVat, snapshotOrderItems } from './vat'
 import { dataStore } from '../services/dataStore'
 import type { OrderItem } from '../data/types'
 import type { Table } from '../data/types'
@@ -83,13 +84,10 @@ export async function runAvansPrint(params: AvansPrintParams): Promise<void> {
   } catch {}
 
   const subtotal = orderItems.reduce((s, i) => s + i.total, 0)
-  const vat = Math.round(subtotal * 12 / 100)
+  const vat = Math.round(receiptVat(orderItems))
   const roleLabel = ROLE_LABELS[userRole] || userRole
 
-  const items = orderItems.map(i => ({
-    name: i.menuItem.name, quantity: i.quantity,
-    unitPrice: i.unitPrice, total: i.total, mxik: i.menuItem.mxik || '', markCodes: i.markCodes,
-  }))
+  const items = snapshotOrderItems(orderItems)
 
   const html = buildAvansReceiptHtml({
     orgName: orgName || '—', orgAddress: orgAddress || '', orgPhone: orgPhone || '',

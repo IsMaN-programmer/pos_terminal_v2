@@ -43,6 +43,8 @@ export interface CabinetReceiptPayload {
   changeSum: number
   vatSum: number
   cashSum: number
+  /** Internal queue metadata, removed before the Cabinet request. */
+  vatIncludedAfterDiscount?: boolean
   cardSum: number
   certificateSum: number
   commentary: string
@@ -56,6 +58,11 @@ interface QueueEntry {
   attempts: number
   lastError: string
   createdAt: string
+}
+
+function receiptItemVatPercent(item: any): number | undefined {
+  const rate = item.vatPercent ?? item.VATPercent;
+  return rate == null ? undefined : Number(rate);
 }
 
 function numberValue(value: unknown, fallback = 0): number {
@@ -77,6 +84,7 @@ export interface CabinetReceiptItem {
   saleCount: number
   totalPrice: number
   vatSum: number
+  vatPercent?: number
   mxikCode: string
 }
 
@@ -173,6 +181,7 @@ export function buildCabinetReceiptPayload(receipt: any, registration: any, fact
     paidSum: cashSum + cardSum,
     changeSum: 0,
     vatSum,
+    vatIncludedAfterDiscount: receipt?._vatIncludedAfterDiscount === true,
     cashSum,
     cardSum,
     certificateSum: 0,
@@ -184,27 +193,27 @@ export function buildCabinetReceiptPayload(receipt: any, registration: any, fact
 }
 
 function normalizedCabinetReceiptPayload(payload: CabinetReceiptPayload): CabinetReceiptPayload {
+  const { vatIncludedAfterDiscount, ...body } = payload
   let receiptNetVat = 0
   const products = payload.products.map(product => {
     const grossTotal = Math.max(0, numberValue(product.totalPrice))
     const discount = Math.min(grossTotal, Math.max(0, numberValue(product.discountSum)))
     const netTotal = grossTotal - discount
     const grossVat = Math.max(0, numberValue(product.vatSum))
-    const netVat = grossTotal > 0 ? Math.round(grossVat * netTotal / grossTotal) : grossVat
-    const baseSaleTotal = Math.max(0, numberValue(product.salePrice)) * Math.max(0, numberValue(product.amount))
-    const itemSaleVat = Math.round(baseSaleTotal * 12 / 100)
+    // New fiscal payloads already contain VAT after discount. Older queued
+    // payloads retain their recorded VAT, scaled once for their discount.
+    const netVat = vatIncludedAfterDiscount ? grossVat
+      : grossTotal > 0 ? Math.round(grossVat * netTotal / grossTotal) : grossVat
     receiptNetVat += netVat
     return {
       ...product,
       totalPrice: netTotal,
       discountSum: 0,
-      // Item details show VAT for the dish sale price only (without service).
-      // The receipt header keeps VAT for the final total including service.
-      vatSum: itemSaleVat,
+      vatSum: netVat,
     }
   })
   const paymentTotal = numberValue(payload.cashSum) + numberValue(payload.cardSum) + numberValue(payload.certificateSum)
-  return { ...payload, products, totalSum: paymentTotal, paidSum: paymentTotal, vatSum: receiptNetVat }
+  return { ...body, products, totalSum: paymentTotal, paidSum: paymentTotal, vatSum: receiptNetVat }
 }
 
 export async function sendCabinetReceipt(payload: CabinetReceiptPayload): Promise<void> {
@@ -325,6 +334,7 @@ export async function fetchCabinetReceiptItems(locId: string): Promise<CabinetRe
     saleCount: numberValue(item.saleCount ?? item.amount ?? item.quantity, 1),
     totalPrice: moneyFromCabinet(item.totalPrice ?? item.total) - moneyFromCabinet(item.discountSum),
     vatSum: moneyFromCabinet(item.vatSum),
+    vatPercent: receiptItemVatPercent(item),
     mxikCode: String(item.mxikCode ?? item.spic ?? ''),
   }))
 }
@@ -360,6 +370,7 @@ export async function fetchCabinetReceiptHistory(): Promise<HistoryEntry[]> {
       timestamp: displayDate(receipt.dateTime ?? receipt.receiptDate ?? receipt.createdDate),
       itemCount: products.reduce((sum: number, item: any) => sum + numberValue(item.amount ?? item.saleCount, 1), 0),
       total: moneyFromCabinet(total),
+      vatSum: receipt.vatSum != null ? moneyFromCabinet(receipt.vatSum) : undefined,
       status: 'paid',
       paymentMethod: cash > 0 && card > 0 ? 'split' : card > 0 ? 'card' : 'cash',
       createdByRole: 'cashier',
@@ -370,6 +381,8 @@ export async function fetchCabinetReceiptHistory(): Promise<HistoryEntry[]> {
         quantity: numberValue(item.amount ?? item.saleCount, 1),
         unitPrice: moneyFromCabinet(item.salePrice ?? item.price),
         total: moneyFromCabinet(item.totalPrice ?? item.total),
+        vatSum: item.vatSum != null ? moneyFromCabinet(item.vatSum) : undefined,
+        vatPercent: receiptItemVatPercent(item),
         mxik: String(item.mxikCode ?? item.spic ?? ''),
         markCodes: item.label ? [String(item.label)] : undefined,
       })),
