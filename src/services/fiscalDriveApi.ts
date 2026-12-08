@@ -4,8 +4,35 @@
  */
 
 import { isNativeMobile } from './capacitor'
+import { dataStore } from './dataStore'
+import { fiscalReceiptError } from '../utils/fmErrors'
 
 const BASE_PROXY = '/api/fiscal-drive-proxy';
+
+export interface RegisteredFiscalReceipt {
+  fiscalSign: string
+  qrCodeUrl: string
+  receiptSeq: number
+  receiptId: string
+  locId: string
+  txId: number
+  terminalId: string
+  dateTime: string
+}
+
+export async function registerDesktopReceipt(factoryId: string, receipt: object): Promise<RegisteredFiscalReceipt> {
+  const token = dataStore.getItem('pos_v2_cabinet_token')
+  const response = await fetch(`/api/fiscal-register-receipt/${encodeURIComponent(factoryId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(receipt),
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result) {
+    throw new Error(fiscalReceiptError(result?.code, String(result?.message || result?.error || `HTTP ${response.status}`)))
+  }
+  return result
+}
 
 async function postForm<T = any>(endpoint: string, params: Record<string, any> = {}, extraHeaders: Record<string, string> = {}): Promise<T> {
   if (isNativeMobile()) throw new Error('Фискальные операции выполняются только на главной кассе')

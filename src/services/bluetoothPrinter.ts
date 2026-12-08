@@ -163,7 +163,7 @@ export async function testBluetoothPrint(mac: string, paperWidth: number): Promi
   const now = new Date()
   const p = (v: number) => String(v).padStart(2, '0')
   const text = [
-    'POS Terminal v2 - TEST',
+    'POS Terminal Kassa - TEST',
     '--------------------------------',
     `Printer: ${mac}`,
     `Paper: ${paperWidth} mm`,

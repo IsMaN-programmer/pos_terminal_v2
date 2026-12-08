@@ -2,6 +2,7 @@ import type { HistoryEntry } from '../data/types'
 import { dataStore } from './dataStore'
 import { isNativeMobile } from './capacitor'
 import { cabinetShiftId } from './receiptSync'
+import { readRoleStaff } from '../utils/adminData'
 import { entryVat } from '../utils/historyTotals'
 
 export const SHIFT_LOG_KEY = 'pos_v2_shift_log'
@@ -14,6 +15,7 @@ export interface SyncableShiftLogEntry {
   receiptShiftNumber?: string
   cashierName: string
   userId?: number
+  staffRole?: string
   openTime: string
   closeTime: string
   sales: number
@@ -64,7 +66,7 @@ function nowApiDate(): string {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-function loadShiftLog(): SyncableShiftLogEntry[] {
+export function loadShiftLog(): SyncableShiftLogEntry[] {
   try {
     const parsed = JSON.parse(dataStore.getItem(SHIFT_LOG_KEY) || '[]')
     return Array.isArray(parsed) ? parsed : []
@@ -73,7 +75,28 @@ function loadShiftLog(): SyncableShiftLogEntry[] {
   }
 }
 
-function saveShiftLog(log: SyncableShiftLogEntry[]): void {
+export function loadCashierShiftLog(): SyncableShiftLogEntry[] {
+  const staff = readRoleStaff()
+  return loadShiftLog().filter(shift => {
+    if (!shift) return false
+    if (shift.staffRole != null) return shift.staffRole === 'cashier'
+    // Legacy entries called every employee a cashier. Match the PIN directory instead.
+    const name = shift.cashierName?.trim().toLocaleLowerCase()
+    if (!name) return false
+    const id = Number(shift.userId)
+    const hasId = Number.isSafeInteger(id) && id > 0
+    const matches = staff.filter(person => (!hasId || Number(person.id) === id)
+      && person.name?.trim().toLocaleLowerCase() === name)
+    return matches.length === 1 && matches[0].role === 'cashier'
+  })
+}
+
+function saveShiftResult(original: SyncableShiftLogEntry, result: SyncableShiftLogEntry): void {
+  const log = loadShiftLog()
+  const index = log.findIndex(shift => shift.number === original.number && shift.openTime === original.openTime
+    && shift.userId === original.userId && (!original.id || shift.id === original.id))
+  if (index < 0) return
+  log[index] = { ...log[index], ...result }
   dataStore.setItem(SHIFT_LOG_KEY, JSON.stringify(log))
 }
 
@@ -174,30 +197,27 @@ export async function syncCabinetShifts(
   history: HistoryEntry[],
   options: { shiftIds?: string[] } = {},
 ): Promise<{ sent: number; failed: number; remaining: number; lastError?: string }> {
-  let log = loadShiftLog()
   const selected = options.shiftIds ? new Set(options.shiftIds) : null
   let sent = 0
   let failed = 0
   let lastError: string | undefined
 
-  for (let index = 0; index < log.length; index++) {
-    const current = log[index]
+  for (const current of loadCashierShiftLog()) {
     const id = current.id || cabinetShiftId(`SHIFT-${receiptShiftNumber(current)}`)
     if (selected && !selected.has(id)) continue
     if (!selected && current.cabinetStatus === 'synced') continue
-    const normalized = { ...current, id }
+    const normalized = { ...current, id, staffRole: 'cashier' }
     try {
       await sendShift(buildPayload(normalized, history))
-      log[index] = { ...normalized, cabinetStatus: 'synced', cabinetError: undefined, cabinetSyncedAt: new Date().toISOString() }
+      saveShiftResult(current, { ...normalized, cabinetStatus: 'synced', cabinetError: undefined, cabinetSyncedAt: new Date().toISOString() })
       sent++
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error)
-      log[index] = { ...normalized, cabinetStatus: 'failed', cabinetError: lastError }
+      saveShiftResult(current, { ...normalized, cabinetStatus: 'failed', cabinetError: lastError })
       failed++
     }
-    saveShiftLog(log)
   }
 
-  const remaining = log.filter(item => item.cabinetStatus !== 'synced').length
+  const remaining = loadCashierShiftLog().filter(item => item.cabinetStatus !== 'synced').length
   return { sent, failed, remaining, lastError }
 }

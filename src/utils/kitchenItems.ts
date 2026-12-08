@@ -1,4 +1,4 @@
-import type { KitchenItem, OrderItem } from '../data/types'
+import type { KitchenItem, KitchenTicket, OrderItem } from '../data/types'
 
 export interface SentCount {
   menuItemId: number
@@ -10,7 +10,7 @@ export function kitchenSentKey(item: { menuItemId?: number; printerId?: string }
   return JSON.stringify([item.menuItemId, item.printerId || ''])
 }
 
-export function addKitchenSent(sent: SentCount[], printed: KitchenItem[]): SentCount[] {
+export function addKitchenSent(sent: SentCount[], printed: { menuItemId?: number; quantity: number; printerId?: string }[]): SentCount[] {
   const map = new Map(sent.map(item => [kitchenSentKey(item), { ...item }]))
   for (const item of printed) {
     if (item.menuItemId == null) continue
@@ -19,6 +19,20 @@ export function addKitchenSent(sent: SentCount[], printed: KitchenItem[]): SentC
     map.set(key, { menuItemId: item.menuItemId, printerId: item.printerId, quantity: (previous?.quantity || 0) + item.quantity })
   }
   return [...map.values()]
+}
+
+export function kitchenQuantities(printed: SentCount[], tickets: KitchenTicket[]) {
+  return {
+    sent: addKitchenSent(printed, tickets.flatMap(ticket => ticket.items)),
+    ready: addKitchenSent(printed, tickets.filter(ticket => ticket.status === 'ready').flatMap(ticket => ticket.items)),
+  }
+}
+
+export function kitchenDestinations(items: KitchenItem[], useScreen: boolean) {
+  return {
+    screen: useScreen ? items.filter(item => !item.printerId) : [],
+    print: useScreen ? items.filter(item => item.printerId) : items,
+  }
 }
 
 export function buildKitchenItems(orderItems: OrderItem[], sent: SentCount[] = [], printers?: { id: string }[]): { kitchenItems: KitchenItem[]; kitchenPrintItems: KitchenItem[]; routedPrintItems: KitchenItem[] } {
@@ -66,7 +80,7 @@ export function buildKitchenItems(orderItems: OrderItem[], sent: SentCount[] = [
       const diff = Math.max(0, item.quantity - printed)
       return { ...item, quantity: diff, total: diff * item.unitPrice }
     })
-    .filter(item => item.quantity > 0)
+    .filter(item => item.quantity > 1e-9)
   return {
     kitchenItems: kitchenItems.filter(item => !item.printerId),
     kitchenPrintItems: kitchenPrintItems.filter(item => !item.printerId),

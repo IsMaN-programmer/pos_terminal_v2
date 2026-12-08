@@ -168,12 +168,6 @@ export default function AdminIngredients() {
 
   return (
     <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">
-          {t('Ингредиенты', 'Ingredientlar', 'Ingredients')}
-        </h1>
-      </div>
-
       <div className="ing-stats">
         <div className="ing-stat-card">
           <img src={ingredientsIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />

@@ -145,7 +145,7 @@ export default function ModifierModal({ initialSelected, initialAddons = [], dis
 
         {additives.length === 0 && groups.length === 0 && (
           <div style={{ fontSize: 14, color: '#64748b', padding: '8px 0 16px' }}>
-            {t('Добавки не добавлены. Добавьте их в разделе Склад, выбрав тип: Добавка.', 'Qo\'shimchalar qo\'shilmagan. Ularni Ombor bo\'limida qo\'shing, turini tanlab: Qo\'shimcha.', 'Additives not added. Add them in the Stock section, selecting type: Additive.')}
+            {t('Добавьте позицию типа «Добавка» в разделе «Меню».', 'Menyuga «Qo‘shimcha» turidagi mahsulotni qo‘shing.', 'Add an item of type Extra in Menu.')}
           </div>
         )}
 
@@ -188,20 +188,8 @@ export default function ModifierModal({ initialSelected, initialAddons = [], dis
 
                     {on && (
                       <div className="am-add-sub">
-                        <div className="am-mode-selector">
-                          <button
-                            className={`am-mode-btn${cur.mode === 'general' ? ' active' : ''}`}
-                            onClick={() => setMode(a.id, 'general')}
-                          >
-                            {t('Общий', 'Umumiy', 'General')}
-                          </button>
-                          <button
-                            className={`am-mode-btn${cur.mode === 'dish' ? ' active' : ''}`}
-                            disabled={dishes.length === 0}
-                            onClick={() => setMode(a.id, 'dish')}
-                          >
-                            {t('Для блюда', 'Taom uchun', 'For dish')}
-                          </button>
+                        <div className="pos-modifier-all-row"><span>{t('Для всех блюд', 'Barcha taomlar uchun', 'For all dishes')}</span>
+                          <button type="button" role="switch" aria-checked={cur.mode === 'general'} className={`pos-toggle${cur.mode === 'general' ? ' on' : ''}`} aria-label={t('Для всех блюд', 'Barcha taomlar uchun', 'For all dishes')} onClick={() => setMode(a.id, cur.mode === 'general' ? 'dish' : 'general')} disabled={dishes.length === 0 && cur.mode === 'general'}><span /></button>
                         </div>
 
                         {cur.mode === 'dish' && (

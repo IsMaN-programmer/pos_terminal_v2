@@ -129,9 +129,6 @@ export default function AdminModifiers() {
 
   return (
     <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Модификаторы', 'Modifikatorlar', 'Modifiers')}</h1>
-      </div>
       <div style={{ maxWidth: 800, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 24, padding: '20px 0' }}>
         <div style={{ background: '#fff', borderRadius: 12, padding: 24, boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
           <h3 style={{ fontSize: 16, fontWeight: 700, color: '#1e293b', margin: '0 0 16px 0' }}>{t('Модификаторы из окна заказа', 'Buyurtma oynasidagi modifikatorlar', 'Modifiers from order window')}</h3>

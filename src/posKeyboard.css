@@ -1,0 +1,96 @@
+:root {
+  --pos-keyboard-inset: clamp(5px, 1vw, 14px);
+  --pos-keyboard-height: clamp(152px, calc(25vw - 7px), min(362px, 42dvh));
+  --pos-keyboard-space: calc(var(--pos-keyboard-height) + var(--pos-keyboard-inset) + 6px);
+}
+
+.pos-keyboard-open:has(.pos-keyboard-numeric) { --pos-keyboard-height: min(280px, 42dvh); }
+.pos-keyboard-open :is(.pos-layout, .admin-layout) .main-content { padding-bottom: var(--pos-keyboard-space); }
+.pos-keyboard-open .login-overlay {
+  bottom: var(--pos-keyboard-space);
+  overflow-y: auto;
+  align-items: safe center;
+}
+.pos-keyboard-open .login-container { min-height: 0; }
+.pos-keyboard-open body .modal-overlay { bottom: var(--pos-keyboard-space); }
+.pos-keyboard-open body :is(.modal-content, .admin-dialog:has(.pos-keyboard)) {
+  max-height: calc(100dvh - var(--pos-keyboard-space) - 32px);
+  overflow-y: auto;
+}
+.pos-keyboard-open .admin-layout .admin-dialog:has(.pos-keyboard) { bottom: var(--pos-keyboard-space); }
+
+.pos-keyboard {
+  --key-gap: clamp(4px, 1vw, 14px);
+  position: fixed;
+  z-index: 1000000;
+  inset: auto 0 var(--pos-keyboard-inset);
+  display: grid;
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+  gap: var(--key-gap);
+  box-sizing: border-box;
+  width: min(1440px, calc(100% - 2 * var(--pos-keyboard-inset)));
+  height: var(--pos-keyboard-height);
+  margin: 0 auto;
+  padding: var(--key-gap);
+  border: 1px solid #d6deea;
+  border-radius: clamp(12px, 2vw, 28px);
+  background:
+    radial-gradient(ellipse at 23% 29%, #cbc3be 0%, transparent 52%),
+    radial-gradient(ellipse at 78% 52%, #b2a7cd 0%, transparent 56%),
+    linear-gradient(110deg, #a2b0c3, #bac3d1 68%, #aeb7c8);
+  box-shadow: 0 -4px 18px #23304b2b;
+  color: #53595d;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.pos-keyboard[popover]:not(:popover-open) { display: none; }
+.pos-keyboard-numeric { width: min(370px, calc(100% - 2 * var(--pos-keyboard-inset))); }
+.pos-keyboard-row { display: flex; min-width: 0; gap: var(--key-gap); }
+.pos-keyboard-key {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(1px, .2vw, 4px);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: clamp(4px, .55vw, 8px);
+  background: #fbfefd;
+  color: inherit;
+  font: 400 clamp(16px, 2.2vw, 32px) / 1 system-ui, sans-serif;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.pos-keyboard-key small { color: #a6aaac; font-size: clamp(9px, 1.1vw, 16px); }
+.pos-keyboard-key:is(:active, [aria-pressed='true']) { background: #dce6f2; color: #273745; }
+.pos-keyboard-control, .pos-keyboard-symbols { background: #f0f8fe; }
+.pos-keyboard-control {
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: flex-end;
+  padding: clamp(4px, 1vw, 14px);
+}
+.pos-keyboard-control:last-child, .pos-keyboard-bottom .pos-keyboard-control { justify-content: flex-end; }
+.pos-keyboard-control svg { width: clamp(14px, 1.65vw, 24px); height: clamp(14px, 1.65vw, 24px); flex-shrink: 0; }
+.pos-keyboard-caps { flex-grow: 1.3; }
+.pos-keyboard-enter { flex-grow: 1.55; }
+.pos-keyboard-shift:first-child { flex-grow: 1.65; }
+.pos-keyboard-shift:last-child, .pos-keyboard-hide { flex-grow: 1.2; }
+.pos-keyboard-bottom .pos-keyboard-key { flex-grow: .8; }
+.pos-keyboard-bottom .pos-space-key { flex-grow: 8.2; }
+.pos-keyboard-bottom .pos-keyboard-hide { flex-grow: 1.2; background: #fbfefd; }
+.pos-keyboard-symbols {
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: clamp(4px, 1vw, 14px);
+  font-size: clamp(10px, 1.4vw, 20px);
+}
+
+@media (max-width: 600px) {
+  .pos-keyboard-control, .pos-keyboard-symbols { padding-inline: 3px; }
+  .pos-keyboard-control { justify-content: center; }
+  .pos-keyboard-control:last-child, .pos-keyboard-bottom .pos-keyboard-control { justify-content: center; }
+  .pos-keyboard-bottom .pos-space-key { flex-grow: 5; }
+}

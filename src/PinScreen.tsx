@@ -3,25 +3,21 @@ import { dataStore } from './services/dataStore'
 import { useT, getLang, setLang, type Lang } from './i18n'
 import { isNativeMobile } from './services/capacitor'
 import { saveMobileConnection } from './services/mobileConnection'
+import type { TerminalStaff } from './data/types'
 
 const PIN_LANGS: Lang[] = ['ru', 'uz', 'en']
 const PIN_LANG_SHORT: Record<Lang, string> = { ru: 'RU', uz: 'UZ', en: 'EN' }
-
-interface Staff {
-  id: number
-  name: string
-  pin: string
-  role: string
-  phone?: string
-}
+const PIN_BACKGROUNDS = [55, 68, 67, 70, 71, 56, 63, 65]
+const BACKGROUND_KEY = 'pos_v2_pin_background'
 
 interface PinScreenProps {
-  onComplete: (staff: Staff) => void
+  onComplete: (staff: TerminalStaff) => void
+  validatePin?: (pin: string) => Promise<TerminalStaff | undefined>
 }
 
 const STORAGE_KEY = 'pos_v2_staff'
 
-function loadStaff(): Staff[] {
+function loadStaff(): TerminalStaff[] {
   try {
     const raw = dataStore.getItem(STORAGE_KEY)
     const list = raw ? JSON.parse(raw) : []
@@ -31,28 +27,38 @@ function loadStaff(): Staff[] {
   }
 }
 
-function saveStaff(staff: Staff[]) {
+function saveStaff(staff: TerminalStaff[]) {
   dataStore.setItem(STORAGE_KEY, JSON.stringify(staff))
 }
 
-export default function PinScreen({ onComplete }: PinScreenProps) {
+export default function PinScreen({ onComplete, validatePin }: PinScreenProps) {
   const t = useT()
-  const [staff, setStaff] = useState<Staff[]>(loadStaff)
+  const [staff, setStaff] = useState<TerminalStaff[]>(() => validatePin ? [] : loadStaff())
   const [pin, setPin] = useState('')
   const [step, setStep] = useState<'setup' | 'login'>('login')
   const [error, setError] = useState('')
   const pinRef = useRef('')
+  const verifying = useRef(false)
+  const [background, setBackground] = useState(() => localStorage.getItem(BACKGROUND_KEY) || '/pos-design/pin-background-67.png')
+  const [choosingBackground, setChoosingBackground] = useState(false)
+  const backgroundInput = useRef<HTMLInputElement>(null)
+  function chooseBackground(value: string) {
+    try { localStorage.setItem(BACKGROUND_KEY, value); setBackground(value); setChoosingBackground(false) }
+    catch { setError(t('Не удалось сохранить изображение', 'Rasmni saqlab bo‘lmadi', 'Unable to save image')) }
+  }
 
   useEffect(() => {
+    if (validatePin) return
     if (staff.length === 0) setStep('setup')
     else setStep('login')
   }, [])
-  useEffect(() => dataStore.subscribe(STORAGE_KEY, () => setStaff(loadStaff())), [])
+  useEffect(() => validatePin ? undefined : dataStore.subscribe(STORAGE_KEY, () => setStaff(loadStaff())), [validatePin])
   useEffect(() => {
     if (staff.length && step === 'setup') setStep('login')
   }, [staff, step])
 
   function handleNumpad(val: string) {
+    if (verifying.current) return
     setError('')
     if (val === 'clear') { pinRef.current = ''; setPin(''); return }
     if (val === 'back') { pinRef.current = pinRef.current.slice(0, -1); setPin(pinRef.current); return }
@@ -62,16 +68,29 @@ export default function PinScreen({ onComplete }: PinScreenProps) {
     setPin(next)
 
     if (next.length === 4) {
+      if (validatePin) {
+        verifying.current = true
+        void validatePin(next).then(found => {
+          if (found) onComplete(found)
+          else setError(t('Неверный PIN-код', 'PIN-kod noto‘g‘ri', 'Invalid PIN'))
+        }).catch(error => {
+          setError(error instanceof Error ? error.message : String(error))
+        }).finally(() => {
+          verifying.current = false
+          pinRef.current = ''
+          setPin('')
+        })
+        return
+      }
       if (step === 'setup') {
-        // Mobile app is waiters-only: staff is managed on the desktop
-        // cash register, never create a local admin here.
+        // Staff is managed on the cash register.
         if (isNativeMobile()) {
-          setError(t('Официантов нет. Создайте их в админ-панели на кассе, вкладка «Роли».', 'Ofitsiantlar yo‘q. Ularni kassadagi admin-panelda, «Rollar» bo‘limida yarating.', 'No waiters found. Create them in the admin panel on the cash register, Roles tab.'))
+          setError(t('Создайте сотрудника на кассе во вкладке «Роли».', 'Kassadagi «Rollar» bo‘limida xodim yarating.', 'Create a staff member in the Roles tab on the cash register.'))
           setTimeout(() => { pinRef.current = ''; setPin('') }, 1200)
           return
         }
         const nextId = Math.max(...staff.map(s => s.id), 0) + 1
-        const account: Staff = { id: nextId, name: t('Администратор', 'Administrator', 'Administrator'), pin: next, role: 'admin' }
+        const account: TerminalStaff = { id: nextId, name: t('Администратор', 'Administrator', 'Administrator'), pin: next, role: 'admin' }
         const updated = [...staff, account]
         saveStaff(updated)
         setStaff(updated)
@@ -80,13 +99,13 @@ export default function PinScreen({ onComplete }: PinScreenProps) {
         setPin('')
       } else {
         const found = staff.find(s => s.pin === next)
-        if (found && isNativeMobile() && found.role !== 'waiter') {
+        if (found && isNativeMobile() && found.role !== 'waiter' && found.role !== 'kitchen') {
           setError(t('Другие роли недоступны', 'Boshqa rollar mavjud emas', 'Other roles are not available'))
           setTimeout(() => { pinRef.current = ''; setPin('') }, 1200)
         } else if (found) {
           onComplete(found)
         } else {
-          setError(t('Неверный PIN-код', 'PIN-kod noto\'g\'ri', 'Invalid PIN'))
+          setError(t('Неверный PIN-код', 'PIN-kod noto‘g‘ri', 'Invalid PIN'))
           setTimeout(() => { pinRef.current = ''; setPin('') }, 600)
         }
       }
@@ -95,6 +114,7 @@ export default function PinScreen({ onComplete }: PinScreenProps) {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (choosingBackground) { if (e.key === 'Escape') setChoosingBackground(false); return }
       if (/^[0-9]$/.test(e.key)) { handleNumpad(e.key); return }
       if (e.key === 'Backspace') { handleNumpad('back'); return }
       if (e.key === 'Escape' || e.key === 'c' || e.key === 'C') { handleNumpad('clear'); return }
@@ -104,7 +124,7 @@ export default function PinScreen({ onComplete }: PinScreenProps) {
   })
 
   return (
-    <div className="pin-overlay">
+    <div className="pin-overlay pos-pin-screen" style={{ backgroundImage: `url("${background}")` }}>
       {isNativeMobile() && (
         <button
           type="button"
@@ -140,65 +160,42 @@ export default function PinScreen({ onComplete }: PinScreenProps) {
           <span>{PIN_LANG_SHORT[getLang()]}</span>
         </button>
       )}
-      <div className="pin-container">
-        <div className="pin-left">
-          <div className="pin-left-content">
-            <div className="pin-left-logo">
-              <div className="pin-logo-wrap">
-                <div className="pin-logo-bg" />
-                <div className="pin-logo-ring" />
-                <div className="pin-logo-ring-2" />
-                <div className="pin-logo-icon">
-                  <img src="/logo.png" alt="logo" />
-                </div>
-              </div>
-            </div>
-            <div className="pin-left-title">POS Terminal</div>
-            <div className="pin-left-subtitle">Virtual kassa v2</div>
-            <div className="pin-left-desc">
-              {step === 'setup'
-                ? t('Создайте PIN-код для администратора', 'Administrator uchun PIN-kod yarating', 'Create PIN for administrator')
-                : t('Войдите в систему, используя PIN-код', 'PIN-kod yordamida tizimga kiring', 'Log in using PIN')}
-            </div>
-          </div>
+      <section className={`pos-pin-card${error ? ' has-error' : ''}`} aria-labelledby="pin-title">
+        <img className="pos-pin-logo" src="/pos-design/logo.png" alt="Virtual Kassa" />
+        <h1 id="pin-title">{validatePin ? t('Кухня', 'Oshxona', 'Kitchen') : step === 'setup' ? t('Создание PIN-кода', 'PIN-kod yaratish', 'Create PIN') : t('Вход в систему', 'Tizimga kirish', 'Sign in')}</h1>
+        <p className="pos-pin-subtitle">{step === 'setup'
+          ? t('Придумайте PIN-код администратора', 'Administrator PIN-kodini yarating', 'Create the administrator PIN')
+          : t('Введите PIN-код для входа', 'Kirish uchun PIN-kodingizni tering', 'Enter your PIN to sign in')}</p>
+        <div className="pin-dots" aria-label={`${pin.length} / 4`}>
+          {[0, 1, 2, 3].map(i => <span key={i} className={`pin-dot${i < pin.length ? ' filled' : ''}${i === pin.length ? ' current' : ''}${error ? ' error' : ''}`} />)}
         </div>
-        <div className="pin-right">
-          <div className="pin-card">
-            <div className="pin-card-title">
-              {step === 'setup' ? t('Создание PIN-кода', 'PIN-kod yaratish', 'Create PIN') : t('Вход по PIN-коду', 'PIN-kod orqali kirish', 'PIN login')}
-            </div>
-            <div className="pin-card-subtitle">
-              {step === 'setup'
-                ? t('Придумайте 4-значный PIN-код', '4 xonali PIN-kod o\'ylab toping', 'Create a 4-digit PIN')
-                : t('Введите ваш PIN-код', 'PIN-kodingizni kiriting', 'Enter your PIN')}
-            </div>
-
-            {error && <div className="pin-error">{error}</div>}
-
-            <div className="pin-dots">
-              {[0, 1, 2, 3].map(i => (
-                <span
-                  key={i}
-                  className={`pin-dot${i < pin.length ? ' filled' : ''}${error ? ' error' : ''}`}
-                />
-              ))}
-            </div>
-
-            <div className="numpad">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => (
-                <button key={n} className="numpad-btn" onClick={() => handleNumpad(String(n))}>
-                  {n}
-                </button>
-              ))}
-              <button className="numpad-btn" onClick={() => handleNumpad('clear')}>C</button>
-              <button className="numpad-btn" onClick={() => handleNumpad('0')}>0</button>
-              <button className="numpad-btn" onClick={() => handleNumpad('back')}>⌫</button>
-            </div>
-
-
-          </div>
+        {error && <div className="pos-pin-error" role="alert"><img src="/pos-design/pin-error.png" alt="" /><span>{error}</span></div>}
+        <div className="numpad">
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <button key={n} type="button" className="numpad-btn" onClick={() => handleNumpad(String(n))}>{n}</button>)}
+          <button type="button" className="numpad-btn" onClick={() => handleNumpad('clear')} aria-label={t('Очистить', 'Tozalash', 'Clear')}>C</button>
+          <button type="button" className="numpad-btn" onClick={() => handleNumpad('0')}>0</button>
+          <button type="button" className="numpad-btn" onClick={() => handleNumpad('back')} aria-label={t('Удалить цифру', 'Raqamni o‘chirish', 'Delete digit')}><img src="/pos-design/pin-delete.png" alt="" /></button>
         </div>
-      </div>
+      </section>
+      <button className="pos-pin-palette" type="button" onClick={() => setChoosingBackground(true)} aria-label={t('Изменить фон', 'Fon rasmini o‘zgartirish', 'Change background')}><img src="/pos-design/palette.png" alt="" /></button>
+      {choosingBackground && <div className="pos-pin-background-overlay" onClick={() => setChoosingBackground(false)}>
+        <section className="pos-pin-background-dialog" role="dialog" aria-modal="true" aria-labelledby="background-title" onClick={event => event.stopPropagation()}>
+          <button type="button" className="pos-pin-background-close" onClick={() => setChoosingBackground(false)} aria-label={t('Закрыть', 'Yopish', 'Close')}>×</button>
+          <h2 id="background-title">{t('Изменить фон', 'Fon rasmini o‘zgartirish', 'Change background')}</h2>
+          <p>{t('Выберите готовый фон или загрузите свой', 'Tayyor fonni tanlang yoki o‘z rasmingizni yuklang', 'Choose a background or upload your image')}</p>
+          <div className="pos-pin-background-grid">
+            {PIN_BACKGROUNDS.map(id => { const url = `/pos-design/pin-background-${id}.png`; return <button key={id} className={background === url ? 'selected' : ''} onClick={() => chooseBackground(url)} aria-label={`${t('Фон', 'Fon', 'Background')} ${id}`}><img src={url} alt="" />{background === url && <span>✓</span>}</button> })}
+            <button className="pos-pin-upload" onClick={() => backgroundInput.current?.click()}><img src="/pos-design/image-add.png" alt="" /><strong>{t('Добавить фото', 'Rasim qo‘shish', 'Add image')}</strong></button>
+          </div>
+          <input ref={backgroundInput} type="file" accept="image/*" hidden onChange={event => {
+            const file = event.target.files?.[0]
+            if (!file?.type.startsWith('image/')) return
+            const reader = new FileReader()
+            reader.onload = () => { if (typeof reader.result === 'string') chooseBackground(reader.result) }
+            reader.readAsDataURL(file)
+          }} />
+        </section>
+      </div>}
     </div>
   )
 }

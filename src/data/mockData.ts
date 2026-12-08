@@ -1,25 +1,10 @@
 import type { Table, MenuItem, Order, KitchenItem, ServiceCall, Notification, ActiveTask, ShiftInfo } from './types'
 
+// Applied only when there is no saved restaurant layout.
 export const MOCK_TABLES: Table[] = [
-  { id: 1, name: 'Стол 1', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 2, name: 'Стол 2', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 3, name: 'Стол 3', zone: 'ОСНОВНОЙ ЗАЛ', seats: 2, status: 'free' },
-  { id: 4, name: 'Стол 4', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 5, name: 'Стол 5', zone: 'ОСНОВНОЙ ЗАЛ', seats: 6, status: 'free' },
-  { id: 6, name: 'Стол 6', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 7, name: 'Стол 7', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 8, name: 'Стол 8', zone: 'ОСНОВНОЙ ЗАЛ', seats: 2, status: 'free' },
-  { id: 9, name: 'Стол 9', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 10, name: 'Стол 10', zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' },
-  { id: 11, name: 'Терраса 1', zone: 'ТЕРРАСА', seats: 4, status: 'free' },
-  { id: 12, name: 'Терраса 2', zone: 'ТЕРРАСА', seats: 4, status: 'free' },
-  { id: 13, name: 'Терраса 3', zone: 'ТЕРРАСА', seats: 6, status: 'free' },
-  { id: 14, name: 'Терраса 4', zone: 'ТЕРРАСА', seats: 4, status: 'free' },
-  { id: 15, name: 'Терраса 5', zone: 'ТЕРРАСА', seats: 4, status: 'free' },
-  { id: 16, name: 'VIP 1', zone: 'VIP ЗОНА', seats: 8, status: 'free' },
-  { id: 17, name: 'VIP 2', zone: 'VIP ЗОНА', seats: 6, status: 'free' },
-  { id: 18, name: 'VIP 3', zone: 'VIP ЗОНА', seats: 8, status: 'free' },
-  { id: 19, name: 'VIP 4', zone: 'VIP ЗОНА', seats: 6, status: 'free' },
+  ...Array.from({ length: 12 }, (_, i) => ({ id: i + 1, name: `Стол ${i + 1}`, zone: 'ОСНОВНОЙ ЗАЛ', seats: 4, status: 'free' as const })),
+  ...Array.from({ length: 6 }, (_, i) => ({ id: i + 13, name: `Стол ${i + 1}`, zone: 'ТЕРРАСА', seats: 8, status: 'free' as const })),
+  ...Array.from({ length: 6 }, (_, i) => ({ id: i + 19, name: `Стол ${i + 1}`, zone: 'VIP ЗОНА', seats: 10, status: 'free' as const })),
 ]
 
 export const MENU_IMAGES: Record<string, string> = {

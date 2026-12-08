@@ -19,9 +19,10 @@ interface BaseReceiptData {
 
 interface AvansReceiptData extends BaseReceiptData {
   total: number; vat: number
+  subtotal?: number; serviceAmount?: number; servicePercent?: number
 }
 
-interface FiscalReceiptData extends BaseReceiptData {
+export interface FiscalReceiptData extends BaseReceiptData {
   totalSum: number; serviceAmount: number; servicePercent: number
   discountValue: number; qqsAmount: number; итого: number
   selectedMethod: string; splitAmounts?: { cash: number; card: number; uzqr: number } | null
@@ -48,7 +49,7 @@ export function buildAvansReceiptHtml(data: AvansReceiptData): string {
         <span class="ac-item-right">${item.quantity} x ${item.unitPrice.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span>
       </div>
       <div class="ac-item-tax">${vatLabel(item)}: ${Math.round(itemVat(item)).toLocaleString()}</div>
-      <div class="ac-item-mxik">MXIK: ${escHtml(item.mxik || '09901001001000000')}</div>
+      ${item.mxik ? `<div class="ac-item-mxik">MXIK: ${escHtml(item.mxik)}</div>` : ''}
       ${markingHtml(item)}
     </div>
   `).join('')
@@ -58,6 +59,7 @@ export function buildAvansReceiptHtml(data: AvansReceiptData): string {
       <img src="${getReceiptLogo()}" alt="Logo" class="ac-logo-img" />
     </div>
     <div class="ac-company">${escHtml(data.orgName)}</div>
+    <div class="ac-company">${tr('ПРЕДВАРИТЕЛЬНЫЙ СЧЁТ', 'AVANS CHEK', 'PRELIMINARY BILL')}</div>
     <div class="ac-address">${escHtml(data.orgAddress)}</div>
     <div class="ac-phone">${escHtml(data.orgPhone)}</div>
     <div class="ac-divider dashed"></div>
@@ -74,15 +76,14 @@ export function buildAvansReceiptHtml(data: AvansReceiptData): string {
     <div class="ac-divider solid"></div>
     <div class="ac-items">${rows}</div>
     <div class="ac-divider solid"></div>
+    <div class="ac-meta-row"><span>${tr('Сумма блюд', 'Taomlar summasi', 'Dishes subtotal')}</span><span>${(data.subtotal ?? data.total).toLocaleString()}</span></div>
+    <div class="ac-meta-row"><span>${tr('Сервис', 'Xizmat haqi', 'Service charge')} (${data.servicePercent ?? 0}%)</span><span>${(data.serviceAmount ?? 0).toLocaleString()}</span></div>
+    <div class="ac-vat">${TAX_TYPE}: ${data.vat.toLocaleString()}</div>
     <div class="ac-total">
       <span>${tr('ИТОГО:', 'JAMI:', 'TOTAL:')}</span>
       <span class="ac-total-value">${data.total.toLocaleString()} ${tr('сум', 'so\'m', 'sum')}</span>
     </div>
-    <div class="ac-vat">${TAX_TYPE}: ${data.vat.toLocaleString()}</div>
     <div class="ac-divider dashed"></div>
-    ${data.fmTerminalId ? `<div class="ac-fiscal">
-      <div class="ac-fiscal-row"><span>${tr('Терминал ID', 'Terminal ID', 'Terminal ID')}:</span><span>${escHtml(data.fmTerminalId)}</span></div>
-    </div>` : ''}
     <div class="ac-footer">${tr('Спасибо! Ждём вас снова.', 'Rahmat! Yana kutib qolamiz.', 'Thank you! We look forward to seeing you again.')}</div>
   `
 }

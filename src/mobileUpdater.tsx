@@ -64,22 +64,26 @@ export function MobileUpdateButton({
   hasUpdate,
   busy,
   onClick,
+  icon = refreshIcon,
+  inProfile = false,
 }: {
   hasUpdate: boolean
   busy: boolean
   onClick: () => void
+  icon?: string
+  inProfile?: boolean
 }) {
   const t = useT()
   return (
     <button
-      className={`sidebar-btn sidebar-update-btn${hasUpdate && !busy ? ' has-update' : ''}`}
+      className={`${inProfile ? 'pos-profile-update' : 'sidebar-btn sidebar-update-btn'}${hasUpdate && !busy ? ' has-update' : ''}`}
       onClick={onClick}
       title={busy
         ? t('Проверка обновлений...', 'Yangilanishlar tekshirilmoqda...', 'Checking for updates...')
         : t('Обновление', 'Yangilanish', 'Update')}
     >
       <span className="sidebar-icon updater-sidebar-icon">
-        <img src={refreshIcon} alt="" className="sidebar-nav-img" />
+        <img src={icon} alt="" className="sidebar-nav-img" />
         {busy && <span className="update-spinner-small" />}
         {!busy && hasUpdate && <span className="updater-dot" />}
       </span>

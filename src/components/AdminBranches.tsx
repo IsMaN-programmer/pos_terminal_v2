@@ -56,10 +56,6 @@ export default function AdminBranches() {
 
   return (
     <div className="screen admin-branches">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Филиалы', 'Filiallar', 'Branches')}</h1>
-      </div>
-
       <div className="ab-toolbar">
         <div className="toolbar-search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

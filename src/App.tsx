@@ -1,16 +1,19 @@
 import { receiptVat, snapshotOrderItems } from './utils/vat'
-import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import Login from './Login'
 import PinScreen from './PinScreen'
 import MobileConnect from './components/MobileConnect'
 import Layout from './components/Layout'
-import TableMap from './components/TableMap'
+import TouchKeyboard from './components/TouchKeyboard'
+import TableMap from './components/PosTableMap'
 import MenuSelection from './components/MenuSelection'
 import OrderWindow from './components/OrderWindow'
 import SendToKitchen from './components/SendToKitchen'
+import KitchenDisplay from './components/KitchenDisplay'
 import WaiterMenu from './components/WaiterMenu'
 import WaiterOrders from './components/WaiterOrders'
-import { addKitchenSent, buildKitchenItems, type SentCount } from './utils/kitchenItems'
+import { addKitchenSent, buildKitchenItems, kitchenQuantities, type SentCount } from './utils/kitchenItems'
 import { loadExtraPrinters } from './services/extraPrinters'
 import { isOrderOwnedBy, migrateOrderOwners, orderOwnerForSave } from './utils/orderOwnership'
 
@@ -21,53 +24,47 @@ import AdminTables from './components/AdminTables'
 import AdminRoles from './components/AdminRoles'
 import AdminHistory from './components/AdminHistory'
 import AdminMenu from './components/AdminMenu'
-import AdminStock from './components/AdminStock'
 import AdminIngredients from './components/AdminIngredients'
 import { deductIngredientStock } from './services/ingredients'
 import AdminSettings from './components/AdminSettings'
 import AdminModifiers from './components/AdminModifiers'
-import AdminReports from './components/AdminReports'
 import AdminShift from './components/AdminShift'
 import AdminSupport from './components/AdminSupport'
 import AdminUsage from './components/AdminUsage'
 import AdminSalary from './components/AdminSalary'
 import FiscalModule from './components/FiscalModule'
+import ZReports from './components/ZReports'
 import { cabinetShiftId } from './services/receiptSync'
-import { syncCabinetShifts, type ShiftCabinetStatus } from './services/shiftSync'
+import { SHIFT_LOG_KEY, loadShiftLog, syncCabinetShifts, type SyncableShiftLogEntry as ShiftLogEntry } from './services/shiftSync'
 
 import PaymentPrecheck from './components/PaymentPrecheck'
 import BookingModal from './components/BookingModal'
 import CashierPayment from './components/CashierPayment'
 import type { CashierPaymentData } from './components/CashierPayment'
-import CheckReceipt from './components/CheckReceipt'
+import type { FiscalData } from './components/CheckReceipt'
 import Profile from './components/Profile'
+import PosToast, { type ToastTone } from './components/PosToast'
 import { UpdaterProvider, UpdateModals } from './updater'
 import { checkFmChanged, saveFmBinding, type FmChangeInfo } from './services/fmGuard'
 import { initNetwork, reconnectNetwork, waitForNetworkConfig, waitForNetworkSocket, useNetworkStore } from './services/networkSocket'
 import { isNativeMobile } from './services/capacitor'
 import { mobileConnection, saveMobileConnection } from './services/mobileConnection'
-import { getMobileSyncState, resetMobileData, subscribeMobileSync } from './services/dataStore'
-import { dataStore } from './services/dataStore'
+import { flushMobileChanges, getMobileSyncState, resetMobileData, subscribeMobileSync } from './services/dataStore'
+import { dataStore, DIRECT_CASHIER_PAYMENT_KEY } from './services/dataStore'
 import { useT, tr, locale } from './i18n'
-import type { Screen, Table, OrderItem, KitchenItem, HistoryEntry, TableOrderData, TableBookingData } from './data/types'
+import type { Screen, Table, OrderItem, KitchenItem, HistoryEntry, TableOrderData, TableBookingData, TerminalStaff } from './data/types'
 import { MOCK_ORDER, MOCK_TABLES } from './data/mockData'
+import { useServicePercent } from './utils/orderTotals'
+import { canIssueBill, hasRequiredMarking, sentQuantity } from './utils/orderWorkflow'
+import { fiscalReceiptDateTime } from './utils/fiscalReceiptPrint'
+import { finishCashierShift, sendKitchenTicket, useKitchenScreenMode, useKitchenTickets } from './services/kitchen'
+import { syncCabinetMenu } from './services/menuCabinetSync'
+import { applyDraftMarking, findStockGoodForMenuItem, loadGoods, useStockGoods, type StockGood } from './services/menuInventory'
 
-interface Staff {
-  id: number
-  name: string
-  pin: string
-  role: string
-  phone?: string
+function hasWaiter(order: TableOrderData | undefined, cashierId?: number) {
+  if (!order?.items.length) return false
+  return order.waiterId != null ? order.waiterId !== cashierId : !!order.waiterName
 }
-
-const LOADING_STEPS: [string, string, string][] = [
-  ['Инициализация...', 'Ishga tushirilmoqda...', 'Initializing...'],
-  ['Загрузка базы данных...', 'Ma\'lumotlar bazasi yuklanmoqda...', 'Loading database...'],
-  ['Загрузка меню...', 'Menyu yuklanmoqda...', 'Loading menu...'],
-  ['Подключение к серверу...', 'Serverga ulanmoqda...', 'Connecting to server...'],
-  ['Синхронизация данных...', 'Ma\'lumotlar sinxronlanmoqda...', 'Syncing data...'],
-  ['Запуск приложения...', 'Ilova ishga tushirilmoqda...', 'Starting application...'],
-]
 
 const LOCAL_STORES: { key: string; fallback: unknown }[] = [
   { key: 'pos_v2_tables', fallback: MOCK_TABLES },
@@ -111,6 +108,8 @@ async function waitForBackend(timeoutMs = 12000): Promise<void> {
 }
 
 const SESSION_KEY = 'pos_v2_session'
+const readDirectCashierPayment = () => dataStore.getItem(DIRECT_CASHIER_PAYMENT_KEY) === 'true'
+const subscribeDirectCashierPayment = (listener: () => void) => dataStore.subscribe(DIRECT_CASHIER_PAYMENT_KEY, listener)
 // How often the attached fiscal module is re-verified on any screen.
 const FM_POLL_MS = 15000
 
@@ -118,12 +117,20 @@ function App() {
   const t = useT()
   const netState = useNetworkStore()
   const mobileSync = useSyncExternalStore(subscribeMobileSync, getMobileSyncState)
-  const [status, setStatus] = useState(t(LOADING_STEPS[0][0], LOADING_STEPS[0][1], LOADING_STEPS[0][2]))
-  const [progress, setProgress] = useState(10)
-  const [ready, setReady] = useState(false)
   const [phase, setPhase] = useState<'loading' | 'connect' | 'login' | 'pin' | 'app'>('loading')
-  const [staff, setStaff] = useState<Staff | null>(null)
+  const cabinetSessionActive = phase === 'pin' || phase === 'app'
+  const linkedTerminal = netState.role === 'slave'
+  useEffect(() => {
+    if (!cabinetSessionActive || linkedTerminal || isNativeMobile() || !dataStore.getItem('pos_v2_cabinet_token')) return
+    const loadMenu = () => { void syncCabinetMenu().catch(() => { /* The menu displays the sync failure. */ }) }
+    loadMenu()
+    window.addEventListener('online', loadMenu)
+    return () => window.removeEventListener('online', loadMenu)
+  }, [cabinetSessionActive, linkedTerminal])
+  const [staff, setStaff] = useState<TerminalStaff | null>(null)
   const [currentScreen, setCurrentScreen] = useState<Screen>('tables')
+  const [profileOpen, setProfileOpen] = useState(false)
+  useEffect(() => { if (phase !== 'app') setProfileOpen(false) }, [phase])
   const [reportsPreset, setReportsPreset] = useState<{ from: string; to: string; key: number } | null>(null)
 
   const openShiftChecks = (shift: { openTime: string; closeTime: string }) => {
@@ -132,11 +139,14 @@ function App() {
     let from = ''
     if (parts.length === 3) from = `${parts[2]}-${parts[1]}-${parts[0]}`
     setReportsPreset({ from, to: from, key: Date.now() })
-    setCurrentScreen('admin_reports')
+    setCurrentScreen('admin_history')
   }
   const [selectedTable, setSelectedTable] = useState<Table | null>(null)
   const [menuEntry, setMenuEntry] = useState(false)
-  const [orderItems, setOrderItems] = useState<OrderItem[]>([])
+  const [orderDraftItems, setOrderDraftItems] = useState<OrderItem[]>([])
+  const stockGoods = useStockGoods()
+  const setOrderItems = useCallback((items: OrderItem[]) => setOrderDraftItems(applyDraftMarking(items, loadGoods())), [])
+  const orderItems = useMemo(() => applyDraftMarking(orderDraftItems, stockGoods), [orderDraftItems, stockGoods])
   const [changingTable, setChangingTable] = useState(false)
   const [tableOrders, setTableOrders] = useState<Record<number, TableOrderData>>(() => {
     try { return JSON.parse(dataStore.getItem('pos_v2_tableOrders') || '{}') } catch { return {} }
@@ -157,15 +167,27 @@ function App() {
   const [orderModifiers, setOrderModifiers] = useState<string[]>([])
   const [orderGuestCount, setOrderGuestCount] = useState(1)
   const [orderOpenTime, setOrderOpenTime] = useState('')
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [fmChange, setFmChange] = useState<FmChangeInfo | null>(null)
+  const kitchenScreenMode = useKitchenScreenMode()
+  const directCashierPaymentEnabled = useSyncExternalStore(subscribeDirectCashierPayment, readDirectCashierPayment)
+  const kitchenSending = useRef(false)
+  const activeOrder = selectedTable ? tableOrders[selectedTable.id] : undefined
+  const currentTable = tables.find(table => table.id === selectedTable?.id) || selectedTable
+  const printedKitchenItems = selectedTable ? kitchenSent[selectedTable.id] || [] : []
+  const kitchenFeed = useKitchenTickets(phase === 'app' && staff?.role !== 'kitchen' ? staff : null, activeOrder?.kitchenOrderId)
+  const { sent: sentItems, ready: readyItems } = kitchenQuantities(printedKitchenItems, kitchenFeed.tickets)
+  const kitchenLoadError = activeOrder?.kitchenOrderId
+    ? kitchenFeed.error || (!kitchenFeed.loaded ? t('Загрузка статусов кухни…', 'Oshxona holatlari yuklanmoqda…', 'Loading kitchen statuses…') : '')
+    : ''
 
   // FM-change guard (like posvk_mobile / pos_system): watches the attached
   // fiscal module on EVERY screen — desktop polls the local FiscalDrive
   // service, mobile polls the master kassa. On mismatch warns about unsent
   // receipts / open shift and drops to login.
   useEffect(() => {
-    if (phase !== 'app' || fmChange) return
+    if (phase !== 'app' || fmChange || staff?.role === 'kitchen') return
     let cancelled = false
     const tick = () => {
       void checkFmChanged().then(info => { if (!cancelled && info) setFmChange(prev => prev ?? info) })
@@ -173,7 +195,7 @@ function App() {
     tick()
     const timer = setInterval(tick, FM_POLL_MS)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [phase, currentScreen, fmChange])
+  }, [phase, currentScreen, fmChange, staff?.role])
 
 
   const handleFmChangeConfirm = useCallback(() => {
@@ -199,7 +221,7 @@ function App() {
       setMenuEntry(false)
       setBookingModalTable(null)
       setReservingMode(false)
-      setCashierPaymentData(null)
+      setCashierLocked(false)
       setTables([])
       setTableOrders({})
       setTableBookings({})
@@ -217,8 +239,8 @@ function App() {
     setStaff(null)
     setPhase('login')
   }, [fmChange])
-  const [cashierPaymentData, setCashierPaymentData] = useState<CashierPaymentData | null>(null)
-  const [cpServicePercent, setCpServicePercent] = useState(0)
+  const [cashierLocked, setCashierLocked] = useState(false)
+  const cpServicePercent = useServicePercent()
   const [cpDiscountType, setCpDiscountType] = useState<'percent' | 'amount'>('percent')
   const [cpDiscountPercent, setCpDiscountPercent] = useState(0)
   const [cpDiscountAmount, setCpDiscountAmount] = useState(0)
@@ -229,7 +251,6 @@ function App() {
 
   useEffect(() => {
     if (selectedTable && prevTableId.current !== null && prevTableId.current !== selectedTable.id) {
-      setCpServicePercent(0)
       setCpDiscountType('percent')
       setCpDiscountPercent(0)
       setCpDiscountAmount(0)
@@ -242,6 +263,11 @@ function App() {
 
   const userRole = staff?.role || 'waiter'
   const shiftKey = staff ? String(staff.id) : userRole
+  // Keep the payment screen available for a fiscal attempt already started on a free table.
+  const directCashierPayment = userRole === 'cashier' && currentTable?.status === 'free' &&
+    !hasWaiter(activeOrder, staff?.id) && !activeOrder?.kitchenOrderId && !activeOrder?.billPrintedAt &&
+    !sentItems.some(item => item.quantity > 0) &&
+    (directCashierPaymentEnabled || cashierLocked || !!activeOrder?.fiscalCheckout)
 
   interface ShiftState {
     active: boolean
@@ -281,29 +307,10 @@ function App() {
   }, [])
 
   const [shiftEndRedirectKey, setShiftEndRedirectKey] = useState<string | null>(null)
+  const finishingShift = useRef(false)
+  const returnToPin = useCallback(() => { setProfileOpen(false); setPhase('pin') }, [])
 
-  interface ShiftLogEntry {
-    id?: string
-    number: number
-    receiptShiftNumber?: string
-    cashierName: string
-    userId?: number
-    openTime: string
-    closeTime: string
-    sales: number
-    served: number
-    cabinetStatus?: ShiftCabinetStatus
-    cabinetError?: string
-    cabinetSyncedAt?: string
-  }
-  const [shiftLog, setShiftLog] = useState<ShiftLogEntry[]>(() => {
-    try { return JSON.parse(dataStore.getItem('pos_v2_shift_log') || '[]') } catch { return [] }
-  })
-  function appendShiftLog(entry: ShiftLogEntry) {
-    let current: ShiftLogEntry[] = []
-    try { current = JSON.parse(dataStore.getItem('pos_v2_shift_log') || '[]') } catch {}
-    dataStore.setItem('pos_v2_shift_log', JSON.stringify([...current, entry]))
-  }
+  const [shiftLog, setShiftLog] = useState(loadShiftLog)
 
   // Track avans check printed per table
   const [avansPrintedSet, setAvansPrintedSet] = useState<Set<number>>(new Set())
@@ -312,40 +319,45 @@ function App() {
   })
 
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    setTimeout(() => setToast(null), 2000)
+  const showToast = useCallback((msg: string, tone: ToastTone = 'error') => {
+    clearTimeout(toastTimer.current)
+    setToast({ message: msg, tone })
+    toastTimer.current = setTimeout(() => setToast(null), 2500)
   }, [])
 
   const showCashierSent = useCallback(() => {
-    if (!isNativeMobile()) { showToast(tr('Чек отправлен на кассу', 'Chek kassaga yuborildi', 'Order sent to cashier')); return }
-    if (!mobileConnection().host) { showToast(tr('Заказ сохранён локально', 'Buyurtma mahalliy saqlandi', 'Order saved locally')); return }
+    if (!isNativeMobile()) { showToast(tr('Чек отправлен на кассу', 'Chek kassaga yuborildi', 'Order sent to cashier'), 'success'); return }
+    if (!mobileConnection().host) { showToast(tr('Заказ сохранён локально', 'Buyurtma mahalliy saqlandi', 'Order saved locally'), 'success'); return }
     // React persists the order and table status in effects after this event.
     setTimeout(() => {
       const check = () => {
         const state = getMobileSyncState()
         if (state.error) { showToast(state.error); return }
         if (state.pending) { setTimeout(check, 500); return }
-        showToast(tr('Чек отправлен на кассу', 'Chek kassaga yuborildi', 'Order sent to cashier'))
+        showToast(tr('Чек отправлен на кассу', 'Chek kassaga yuborildi', 'Order sent to cashier'), 'success')
       }
       check()
     }, 350)
   }, [showToast])
 
+  const currentOrderDraft = useCallback((saved: TableOrderData | undefined): TableOrderData => ({
+    ...saved,
+    items: orderItems, comment: orderComment, tags: orderTags, modifiers: orderModifiers,
+    guestCount: orderGuestCount, openTime: orderOpenTime,
+    ...(staff && orderItems.length > 0 ? orderOwnerForSave(saved, staff) : {}),
+  }), [orderItems, orderComment, orderTags, orderModifiers, orderGuestCount, orderOpenTime, staff])
+
   const saveCurrentOrder = useCallback(() => {
-    if (selectedTable && staff) {
+    if (selectedTable && staff && !kitchenSending.current && staff.role !== 'kitchen') {
       setTableOrders(prev => {
         const saved = prev[selectedTable.id]
         if (staff.role === 'waiter' && saved && saved.items.length > 0
           && !isOrderOwnedBy(saved, staff.id)) return prev
-        return { ...prev, [selectedTable.id]: {
-          items: orderItems, comment: orderComment, tags: orderTags, modifiers: orderModifiers,
-          guestCount: orderGuestCount, openTime: orderOpenTime,
-          ...(orderItems.length > 0 ? orderOwnerForSave(saved, staff) : {}),
-        } }
+        if (staff.role === 'cashier' && hasWaiter(saved, staff.id) && currentTable?.status !== 'payment_pending') return prev
+        return { ...prev, [selectedTable.id]: currentOrderDraft(saved) }
       })
     }
-  }, [selectedTable, orderItems, orderComment, orderTags, orderModifiers, orderGuestCount, orderOpenTime, staff])
+  }, [selectedTable, staff, currentTable?.status, currentOrderDraft])
 
   const canAccessOrder = useCallback((tableId: number) => {
     if (userRole !== 'waiter' || isOrderOwnedBy(tableOrders[tableId], staff?.id)) return true
@@ -360,10 +372,19 @@ function App() {
   const loadTableOrder = useCallback((table: Table) => {
     const saved = tableOrders[table.id]
     if (saved) {
+      // Add workflow metadata to legacy active orders without changing their items or amounts.
+      if (saved.items.length && ['ordered', 'occupied', 'payment_pending'].includes(table.status)) {
+        if (!saved.kitchenOrderId) {
+          setKitchenSent(previous => previous[table.id]?.length ? previous : { ...previous, [table.id]: saved.items.map(item => ({ menuItemId: item.menuItem.id, quantity: item.quantity, printerId: item.printerId })) })
+        }
+        if (!saved.kitchenOrderId && !saved.deliveredQuantities && ['occupied', 'payment_pending'].includes(table.status)) {
+          setTableOrders(previous => ({ ...previous, [table.id]: { ...previous[table.id], deliveredQuantities: Object.fromEntries(saved.items.map(item => [item.id, item.quantity])) } }))
+        }
+      }
       setOrderItems(saved.items)
-      setOrderComment(saved.comment)
-      setOrderTags(saved.tags)
-      setOrderModifiers(saved.modifiers)
+      setOrderComment(saved.comment || '')
+      setOrderTags(saved.tags || [])
+      setOrderModifiers(saved.modifiers || [])
       setOrderGuestCount(saved.guestCount || 1)
       setOrderOpenTime(saved.openTime || formatOpenTime())
     } else {
@@ -376,8 +397,36 @@ function App() {
     }
   }, [tableOrders])
 
+  const watchedWaiterTable = useRef<number | null>(null)
+  useEffect(() => {
+    if (phase !== 'app' || userRole !== 'cashier' || currentScreen !== 'menu' ||
+      !currentTable || !hasWaiter(activeOrder, staff?.id)) {
+      watchedWaiterTable.current = null
+      return
+    }
+    if (currentTable.status !== 'payment_pending') {
+      watchedWaiterTable.current = currentTable.id
+      return
+    }
+    if (watchedWaiterTable.current === currentTable.id) loadTableOrder(currentTable)
+    watchedWaiterTable.current = null
+  }, [phase, userRole, currentScreen, currentTable, activeOrder, staff?.id, loadTableOrder])
+
   const handleNavigate = useCallback((screen: Screen) => {
-    if (screen === 'menu') {
+    if (userRole === 'kitchen' || kitchenSending.current || finishingShift.current) return
+    if (cashierLocked) {
+      showToast(tr('Сначала завершите оплату', 'Avval to‘lovni yakunlang', 'Complete payment first'))
+      return
+    }
+    if (screen === 'profile') {
+      setProfileOpen(open => !open)
+      return
+    }
+    setReportsPreset(null)
+    setProfileOpen(false)
+    saveCurrentOrder()
+    if (userRole === 'waiter' && screen === 'orders') screen = selectedTable ? 'menu' : 'tables'
+    if (screen === 'menu' && !selectedTable) {
       setSelectedTable(null)
       setMenuEntry(true)
       setCurrentScreen('tables')
@@ -386,7 +435,7 @@ function App() {
     }
     if (screen === 'tables') setMenuEntry(false)
     setCurrentScreen(screen)
-  }, [showToast])
+  }, [showToast, selectedTable, userRole, saveCurrentOrder, cashierLocked])
 
   const handleSelectTable = useCallback((table: Table) => {
     if (!shiftActive) {
@@ -396,36 +445,19 @@ function App() {
     const saved = tableOrders[table.id]
     if (userRole === 'waiter' && saved && saved.items.length > 0
       && !canAccessOrder(table.id)) return
+    if (userRole === 'waiter' || userRole === 'cashier') {
+      if (table.status === 'free' && !saved?.items.length) {
+        setKitchenSent(prev => { const next = { ...prev }; delete next[table.id]; return next })
+      }
+      loadTableOrder(table)
+      setSelectedTable(table)
+      setCurrentScreen('menu')
+      return
+    }
     if (table.status === 'reserved') {
       loadTableOrder(table)
       setSelectedTable(table)
-      setCurrentScreen(userRole === 'waiter' ? 'menu' : 'order')
-      return
-    }
-    if (userRole === 'cashier') {
-      if (table.status !== 'payment_pending') {
-        showToast(tr('Доступны только столы со статусом Ожидает оплаты', 'Faqat To\'lov kutilmoqda holatidagi stollar mavjud', 'Only tables with \'Awaiting payment\' status are available'))
-        return
-      }
-      loadTableOrder(table)
-      setSelectedTable(table)
-      setCurrentScreen('menu')
-      return
-    }
-    if (userRole === 'waiter') {
-      if (table.status !== 'free') {
-        showToast(tr('Заказ и оплата стола — во вкладке «Заказы»', 'Stol buyurtmasi va to\'lovi — «Buyurtmalar» bo\'limida', 'Order and payment for the table — in the "Orders" tab'))
-        return
-      }
-      setKitchenSent(prev => {
-        if (!(table.id in prev)) return prev
-        const next = { ...prev }
-        delete next[table.id]
-        return next
-      })
-      loadTableOrder(table)
-      setSelectedTable(table)
-      setCurrentScreen('menu')
+      setCurrentScreen('order')
       return
     }
     if (table.status === 'payment_pending') {
@@ -476,25 +508,32 @@ function App() {
     return match ? parseFloat(match[1]) || 1 : 1
   }
 
-  function decrementStock(orderItemsList: typeof orderItems, mods: string[]) {
+  function decrementStock(orderItemsList: typeof orderItems, mods: string[], fiscalIssued: boolean) {
     try {
       const raw = dataStore.getItem('pos_v2_stock_goods')
       if (!raw) return
-      const goods: any[] = JSON.parse(raw)
+      const goods: StockGood[] = JSON.parse(raw)
       let changed = false
 
       for (const item of orderItemsList) {
-        const name = item.menuItem.name.toLowerCase()
-        for (const g of goods) {
-          if (g.name && g.name.toLowerCase() === name) {
-            if (!g.unlimited && g.quantity != null) {
-              const factor = getStockFactor(g.unit)
-              const amount = g.draft ? item.quantity : item.quantity * factor
-              g.quantity = Math.max(0, Math.round((g.quantity - amount) * 1000) / 1000)
-              changed = true
-            }
-            break
-          }
+        const good = findStockGoodForMenuItem(goods, item.menuItem)
+        if (!good) continue
+        const markedDraft = good.draft && item.menuItem.draft && item.menuItem.mxikMarking
+        const version = good.draftContainerVersion ?? 0
+        if (markedDraft && (item.draftContainerVersion ?? 0) !== version) continue
+        const tracksStock = !good.unlimited && good.quantity != null
+        if (tracksStock) {
+          const amount = good.draft ? item.quantity : item.quantity * getStockFactor(good.unit)
+          good.quantity = Math.max(0, Math.round((good.quantity - amount) * 1000) / 1000)
+          changed = true
+        }
+        if (!markedDraft) continue
+        if (tracksStock && good.quantity === 0) {
+          good.activeDraftMarkCode = undefined
+          good.draftContainerVersion = version + 1
+        } else if (fiscalIssued && !good.activeDraftMarkCode && item.markCodes?.[0]) {
+          good.activeDraftMarkCode = item.markCodes[0]
+          changed = true
         }
       }
 
@@ -532,7 +571,7 @@ function App() {
   }, [selectedTable, saveCurrentOrder])
 
   const handlePrint = useCallback((printed?: KitchenItem[]) => {
-    showToast(tr('Чек отправился на кухню', 'Chek oshxonaga yuborildi', 'Order sent to kitchen'))
+    showToast(tr('Чек отправился на кухню', 'Chek oshxonaga yuborildi', 'Order sent to kitchen'), 'success')
     if (selectedTable) {
       saveCurrentOrder()
       if (printed && printed.length > 0) {
@@ -542,12 +581,12 @@ function App() {
         t.id === selectedTable.id ? { ...t, status: 'ordered' as const } : t
       ))
     }
-    setCurrentScreen('tables')
-  }, [selectedTable, showToast, saveCurrentOrder, handleKitchenProgress])
+    setCurrentScreen(userRole === 'waiter' || userRole === 'cashier' ? 'menu' : 'tables')
+  }, [selectedTable, showToast, saveCurrentOrder, handleKitchenProgress, userRole])
 
   const handleCancelOrder = useCallback(() => {
     if (!selectedTable) return
-    if (selectedTable.status === 'occupied' || selectedTable.status === 'payment_pending') {
+    if (sentItems.some(item => item.quantity > 0) || activeOrder?.kitchenOrderId || currentTable?.status === 'occupied' || currentTable?.status === 'payment_pending') {
       showToast(tr('Доставленный заказ нельзя отменить', 'Yetkazilgan buyurtmani bekor qilib bo\'lmaydi', 'A delivered order cannot be cancelled'))
       return
     }
@@ -571,6 +610,7 @@ function App() {
         status: 'cancelled',
         createdByRole: userRole,
         createdByName: staff?.name,
+        createdById: staff?.id,
         guestCount: saved?.guestCount || orderGuestCount,
         shiftNumber: shiftNumberStr,
         items: snapshotOrderItems(items),
@@ -590,10 +630,14 @@ function App() {
     setOrderOpenTime('')
     setSelectedTable(null)
     setCurrentScreen('tables')
-  }, [selectedTable, tableOrders, orderItems, userRole, staff, orderGuestCount, shiftNumberStr, showToast])
+  }, [selectedTable, tableOrders, orderItems, userRole, staff, orderGuestCount, shiftNumberStr, showToast, sentItems, activeOrder?.kitchenOrderId, currentTable?.status])
 
   const handleDelivered = useCallback(() => {
     if (selectedTable) {
+      if (tableOrders[selectedTable.id]?.kitchenOrderId) {
+        setCurrentScreen('menu')
+        return
+      }
       saveCurrentOrder()
       setTables(prev => prev.map(t =>
         t.id === selectedTable.id ? { ...t, status: 'occupied' as const } : t
@@ -601,7 +645,7 @@ function App() {
       if (orderItems.length > 0) deductIngredientStock(orderItems)
     }
     setCurrentScreen('tables')
-  }, [selectedTable, saveCurrentOrder, orderItems])
+  }, [selectedTable, tableOrders, saveCurrentOrder, orderItems])
 
   const handleCashierCancelOrder = useCallback((tableId: number) => {
     setTables(prev => prev.map(t => t.id === tableId ? { ...t, status: 'free' as const } : t))
@@ -623,6 +667,9 @@ function App() {
         status: 'cancelled',
         createdByRole: userRole,
         createdByName: staff?.name,
+        createdById: staff?.id,
+        waiterId: saved?.waiterId,
+        waiterName: saved?.waiterName,
         items: snapshotOrderItems(items),
       }, ...prev])
     }
@@ -632,7 +679,7 @@ function App() {
   }, [tableOrders, tables, userRole, staff, shiftNumberStr])
 
   const handleAvansPrinted = useCallback(() => {
-    showToast(tr('Счет выдан', 'Hisob berildi', 'Bill issued'))
+    showToast(tr('Счет выдан', 'Hisob berildi', 'Bill issued'), 'success')
     if (selectedTable) {
       setAvansPrintedSet(prev => new Set(prev).add(selectedTable.id))
     }
@@ -647,18 +694,23 @@ function App() {
 
   const handleOrdersDelivered = useCallback((tableId: number) => {
     if (!canAccessOrder(tableId)) return
+    const saved = tableOrders[tableId]
+    if (saved?.kitchenOrderId) {
+      const table = tables.find(row => row.id === tableId)
+      if (table) handleOrdersEdit(table)
+      return
+    }
     setTables(prev => prev.map(t =>
       t.id === tableId ? { ...t, status: 'occupied' as const } : t
     ))
-    const saved = tableOrders[tableId]
     const items = saved?.items || []
     if (items.length > 0) deductIngredientStock(items)
-  }, [tableOrders, canAccessOrder])
+  }, [tableOrders, tables, canAccessOrder, handleOrdersEdit])
 
   const handleOrdersIssueBill = useCallback((tableId: number) => {
     if (!canAccessOrder(tableId)) return
     setAvansPrintedSet(prev => new Set(prev).add(tableId))
-    showToast(tr('Счет выдан', 'Hisob berildi', 'Bill issued'))
+    showToast(tr('Счет выдан', 'Hisob berildi', 'Bill issued'), 'success')
   }, [showToast, canAccessOrder])
 
   const handleSaveBooking = useCallback((tableId: number, booking: TableBookingData) => {
@@ -698,25 +750,6 @@ function App() {
     setTables(prev => prev.map(t =>
       t.id === table.id ? { ...t, status: 'payment_pending' as const } : t
     ))
-    const now = new Date()
-    const dateStr = now.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
-    const timeStr = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-    setHistory(prev => [{
-      id: Date.now().toString(),
-      tableId: table.id,
-      tableName: table.name,
-      zone: table.zone,
-      timestamp: `${dateStr} ${timeStr}`,
-      itemCount: items.reduce((s, i) => s + i.quantity, 0),
-      total: items.reduce((s, i) => s + i.total, 0),
-      status: 'sent',
-      createdByRole: userRole,
-      createdByName: staff?.name,
-      items: snapshotOrderItems(items).map(item => isNativeMobile() ? { ...item, photo: undefined } : item),
-      servicePercent: 0,
-      guestCount: saved?.guestCount || 1,
-      shiftNumber: shiftNumberStr,
-    }, ...prev])
     bumpShiftStat(shiftKey, 'served', 1)
     showCashierSent()
   }, [tableOrders, userRole, shiftKey, shiftNumberStr, staff, bumpShiftStat, showCashierSent, showToast, canAccessOrder])
@@ -727,25 +760,6 @@ function App() {
       setTables(prev => prev.map(t =>
         t.id === selectedTable.id ? { ...t, status: 'payment_pending' as const } : t
       ))
-      const now = new Date()
-      const dateStr = now.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
-      const timeStr = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-      setHistory(prev => [{
-        id: Date.now().toString(),
-        tableId: selectedTable.id,
-        tableName: selectedTable.name,
-        zone: selectedTable.zone,
-        timestamp: `${dateStr} ${timeStr}`,
-        itemCount: orderItems.reduce((s, i) => s + i.quantity, 0),
-        total: orderItems.reduce((s, i) => s + i.total, 0),
-        status: 'sent',
-        createdByRole: userRole,
-        createdByName: staff?.name,
-        items: snapshotOrderItems(orderItems, Math.round(orderItems.reduce((sum, item) => sum + item.total, 0) * cpServicePercent / 100)),
-        servicePercent: cpServicePercent,
-        guestCount: orderGuestCount,
-        shiftNumber: shiftNumberStr,
-      }, ...prev])
     }
     bumpShiftStat(shiftKey, 'served', 1)
     setCurrentScreen('tables')
@@ -757,53 +771,27 @@ function App() {
     const runSteps = async () => {
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[0][0], LOADING_STEPS[0][1], LOADING_STEPS[0][2]))
-      setProgress(10)
       // Mobile APK has no local Node backend: data lives on-device
       // (localStorage) and syncs via the cabinet API, so skip the wait.
       if (!isNativeMobile()) await waitForBackend()
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[1][0], LOADING_STEPS[1][1], LOADING_STEPS[1][2]))
-      setProgress(25)
       await loadStores(LOCAL_STORES)
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[2][0], LOADING_STEPS[2][1], LOADING_STEPS[2][2]))
-      setProgress(45)
       await loadStores(MENU_STORES)
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[3][0], LOADING_STEPS[3][1], LOADING_STEPS[3][2]))
-      setProgress(60)
       await initNetwork()
       // Standalone mobile terminal: no master/slave socket to wait for.
       if (!isNativeMobile()) await waitForNetworkConfig()
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[4][0], LOADING_STEPS[4][1], LOADING_STEPS[4][2]))
-      setProgress(80)
       if (!isNativeMobile()) await waitForNetworkSocket()
+      if (!isNativeMobile()) await dataStore.syncAll()
       if (cancelled) return
 
-      setStatus(t(LOADING_STEPS[5][0], LOADING_STEPS[5][1], LOADING_STEPS[5][2]))
-      setProgress(95)
-      if (!cancelled) {
-        setStatus(tr('Готово!', 'Tayyor!', 'Done!'))
-        setProgress(100)
-        setReady(true)
-        setTimeout(() => {
-          if (cancelled) return
-          const session = dataStore.getItem(SESSION_KEY)
-          if (isNativeMobile()) {
-            setPhase('connect')
-          } else if (session) {
-            setPhase('pin')
-          } else {
-            setPhase('login')
-          }
-        }, 500)
-      }
+      setPhase(isNativeMobile() ? 'connect' : dataStore.getItem(SESSION_KEY) ? 'pin' : 'login')
     }
     runSteps()
     return () => { cancelled = true }
@@ -859,7 +847,7 @@ function App() {
     setOrderComment('')
     setOrderTags([])
     setOrderModifiers([])
-    setCashierPaymentData(null)
+    setCashierLocked(false)
     setCpSplitAmounts(null)
     setStaff(null)
     setMenuEntry(false)
@@ -871,13 +859,14 @@ function App() {
     setPhase(isNativeMobile() ? 'connect' : 'login')
   }, [])
 
-  useEffect(() => { dataStore.setItem('pos_v2_history', JSON.stringify(history)) }, [history])
-  useEffect(() => { dataStore.setItem('pos_v2_tables', JSON.stringify(tables)) }, [tables])
-  useEffect(() => { dataStore.setItem('pos_v2_tableOrders', JSON.stringify(tableOrders)) }, [tableOrders])
-  useEffect(() => { dataStore.setItem('pos_v2_tableBookings', JSON.stringify(tableBookings)) }, [tableBookings])
-  useEffect(() => { dataStore.setItem('pos_v2_kitchen_sent', JSON.stringify(kitchenSent)) }, [kitchenSent])
-  useEffect(() => { dataStore.setItem('pos_v2_shiftByStaff', JSON.stringify(shiftByStaff)) }, [shiftByStaff])
-  useEffect(() => { dataStore.setItem('pos_v2_shift_log', JSON.stringify(shiftLog)) }, [shiftLog])
+  const canPersist = phase !== 'loading'
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_history', JSON.stringify(history)) }, [history, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_tables', JSON.stringify(tables)) }, [tables, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_tableOrders', JSON.stringify(tableOrders)) }, [tableOrders, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_tableBookings', JSON.stringify(tableBookings)) }, [tableBookings, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_kitchen_sent', JSON.stringify(kitchenSent)) }, [kitchenSent, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem('pos_v2_shiftByStaff', JSON.stringify(shiftByStaff)) }, [shiftByStaff, canPersist])
+  useEffect(() => { if (canPersist) dataStore.setItem(SHIFT_LOG_KEY, JSON.stringify(shiftLog)) }, [shiftLog, canPersist])
 
   // Live sync: when another terminal changes shared data, update local state.
   useEffect(() => {
@@ -899,8 +888,8 @@ function App() {
     const unsubShift = dataStore.subscribe('pos_v2_shiftByStaff', () => {
       setShiftByStaff(parse(dataStore.getItem('pos_v2_shiftByStaff'), {}))
     })
-    const unsubShiftLog = dataStore.subscribe('pos_v2_shift_log', () => {
-      setShiftLog(parse(dataStore.getItem('pos_v2_shift_log'), []))
+    const unsubShiftLog = dataStore.subscribe(SHIFT_LOG_KEY, () => {
+      setShiftLog(loadShiftLog())
     })
     const unsubKitchenSent = dataStore.subscribe('pos_v2_kitchen_sent', () => {
       setKitchenSent(parse(dataStore.getItem('pos_v2_kitchen_sent'), {}))
@@ -918,29 +907,10 @@ function App() {
 
   if (phase === 'loading') {
     return (
-      <div className="loading-overlay">
+      <div className="loading-overlay" role="status">
         <div className="loading-container">
-          <div className="loading-logo-wrap">
-            <div className="loading-logo-bg" />
-            <div className="loading-logo-ring" />
-            <div className="loading-logo-ring-2" />
-            <div className="loading-logo-icon">
-              <img src="/logo.png" alt="logo" />
-            </div>
-          </div>
-          <div className="loading-title">
-            POS <span>Terminal</span>
-          </div>
-          <div className="loading-subtitle">{t('Виртуальная касса v2', 'Virtual kassa v2', 'Virtual cash register v2')}</div>
-          <div className="loading-dots">
-            <div className="loading-dot" />
-            <div className="loading-dot" />
-            <div className="loading-dot" />
-          </div>
-          <div className={`loading-status${ready ? ' loaded' : ''}`}>{status}</div>
-          <div className="loading-progress">
-            <div className="loading-progress-fill" style={{ width: `${progress}%` }} />
-          </div>
+          <img className="login-brand-logo" src="/pos-design/logo.png" alt="Virtual Kassa" />
+          <p className="loading-status">{t('Загрузка…', 'Yuklanmoqda…', 'Loading…')}</p>
         </div>
       </div>
     )
@@ -951,17 +921,21 @@ function App() {
   }
 
   if (phase === 'login') {
-    return <Login onLogin={() => { dataStore.setItem(SESSION_KEY, '1'); setPhase('pin') }} />
+    return <>
+      <Login onLogin={() => { dataStore.setItem(SESSION_KEY, '1'); setPhase('pin') }} />
+      <TouchKeyboard />
+    </>
   }
 
   if (phase === 'pin') {
     return <PinScreen onComplete={(s) => {
-      // Hard guard: mobile APK is waiters-only (admin/cashier stay on desktop).
-      if (isNativeMobile() && s.role !== 'waiter') return
-      try {
-        const directory: Staff[] = JSON.parse(dataStore.getItem('pos_v2_staff') || '[]')
-        if (Array.isArray(directory)) setTableOrders(prev => migrateOrderOwners(prev, directory))
-      } catch { /* Keep unassigned orders available to the cashier. */ }
+      if (isNativeMobile() && s.role !== 'waiter' && s.role !== 'kitchen') return
+      if (s.role !== 'kitchen') {
+        try {
+          const directory: TerminalStaff[] = JSON.parse(dataStore.getItem('pos_v2_staff') || '[]')
+          if (Array.isArray(directory)) setTableOrders(prev => migrateOrderOwners(prev, directory))
+        } catch { /* Keep unassigned orders available to the cashier. */ }
+      }
       setSelectedTable(null)
       setOrderItems([])
       setOrderComment('')
@@ -973,8 +947,7 @@ function App() {
       setMenuEntry(false)
       setBookingModalTable(null)
       setReservingMode(false)
-      setCashierPaymentData(null)
-      setCpServicePercent(0)
+      setCashierLocked(false)
       setCpDiscountType('percent')
       setCpDiscountPercent(0)
       setCpDiscountAmount(0)
@@ -986,36 +959,375 @@ function App() {
         updateShift(shiftEndRedirectKey, { active: false, startTime: '—', endTime: '—', ending: false })
         setShiftEndRedirectKey(null)
       }
-      setStaff(s); setPhase('app'); setCurrentScreen(s.role === 'admin' ? 'admin_dashboard' : 'tables')
+      setToast(null)
+      setStaff(s); setPhase('app')
+      setCurrentScreen(s.role === 'admin' ? 'admin_dashboard' : s.role === 'kitchen' ? 'kitchen_display' : 'tables')
     }} />
+  }
+
+  function legacyDelivered(tableId: number): Record<number, number> {
+    const table = tables.find(value => value.id === tableId)
+    const saved = tableOrders[tableId]
+    if (saved?.deliveredQuantities) return saved.deliveredQuantities
+    return !saved?.kitchenOrderId && table && ['occupied', 'payment_pending'].includes(table.status)
+      ? Object.fromEntries((saved?.items || []).map(item => [item.id, item.quantity])) : {}
+  }
+
+  function updateOrderMetadata(patch: Partial<TableOrderData>) {
+    if (!selectedTable || !staff || !canAccessOrder(selectedTable.id)) return
+    setTableOrders(previous => ({ ...previous, [selectedTable.id]: {
+      ...currentOrderDraft(previous[selectedTable.id]), ...patch,
+    } }))
+  }
+
+  async function handleKitchenScreenSend(items: KitchenItem[]) {
+    if (!selectedTable || !staff || kitchenSending.current) return
+    kitchenSending.current = true
+    try {
+      if (isNativeMobile()) {
+        await flushMobileChanges()
+        if (getMobileSyncState().pending || !getMobileSyncState().ready) {
+          throw new Error(t('Дождитесь сохранения заказа на кассе', 'Buyurtma kassada saqlanishini kuting', 'Wait for the cash register to save the order'))
+        }
+      } else {
+        await dataStore.flushPendingWrites()
+      }
+      const { ticket, updates } = await sendKitchenTicket(staff, {
+        tableId: selectedTable.id,
+        previousOrder: activeOrder,
+        order: currentOrderDraft(activeOrder),
+        printed: printedKitchenItems,
+        sequence: kitchenFeed.tickets.length,
+        items: items.map(item => ({ ...item, comment: orderItems.find(row => row.id === Math.abs(item.id))?.comment })),
+      })
+      for (const { key, value } of updates) dataStore.applyExternal(key, value)
+      kitchenFeed.acceptTicket(ticket)
+      showToast(t('Заказ отправлен на экран кухни', 'Buyurtma oshxona ekraniga yuborildi', 'Order sent to the kitchen display'), 'success')
+    } catch (error) {
+      void dataStore.syncAll()
+      kitchenFeed.refresh()
+      throw error
+    } finally { kitchenSending.current = false }
+  }
+
+  function confirmDelivery(ids: number[]) {
+    if (!selectedTable || kitchenLoadError || currentTable?.status === 'payment_pending' || !canAccessOrder(selectedTable.id)) return
+    const delivered = { ...legacyDelivered(selectedTable.id) }
+    const kitchenDelivered = { ...activeOrder?.kitchenDeliveredQuantities }
+    const kitchenReady = new Map<number, number>()
+    for (const ticket of kitchenFeed.tickets) {
+      if (ticket.status !== 'ready') continue
+      for (const item of ticket.items) {
+        const id = Math.abs(item.id)
+        kitchenReady.set(id, (kitchenReady.get(id) || 0) + item.quantity)
+      }
+    }
+    const changes: OrderItem[] = []
+    for (const id of ids) {
+      const item = orderItems.find(row => row.id === id)
+      if (!item) continue
+      const quantity = sentQuantity(item, readyItems)
+      if (quantity <= (delivered[id] || 0)) continue
+      if (!hasRequiredMarking(item, quantity)) return
+      const difference = Math.max(0, quantity - (delivered[id] || 0))
+      if (difference) changes.push({ ...item, quantity: difference })
+      delivered[id] = Math.max(delivered[id] || 0, quantity)
+      kitchenDelivered[id] = Math.min(item.quantity, kitchenReady.get(id) || 0)
+    }
+    if (!changes.length) return
+    deductIngredientStock(changes)
+    updateOrderMetadata({
+      deliveredQuantities: delivered,
+      ...(activeOrder?.kitchenOrderId ? { kitchenDeliveredQuantities: kitchenDelivered } : {}),
+    })
+    const complete = canIssueBill(orderItems, readyItems, delivered)
+    setTables(previous => previous.map(table => table.id === selectedTable.id ? { ...table, status: complete ? 'occupied' as const : 'ordered' as const } : table))
+  }
+
+  function markBillPrinted() {
+    if (!selectedTable || kitchenLoadError || !canIssueBill(orderItems, readyItems, legacyDelivered(selectedTable.id))) return
+    const first = !tableOrders[selectedTable.id]?.billPrintedAt
+    updateOrderMetadata({ billPrintedAt: new Date().toISOString() })
+    setAvansPrintedSet(previous => new Set(previous).add(selectedTable.id))
+    setTables(previous => previous.map(table => table.id === selectedTable.id ? { ...table, status: 'payment_pending' as const } : table))
+    if (first) bumpShiftStat(shiftKey, 'served', 1)
+    showToast(userRole === 'cashier' ? t('Аванс-чек распечатан', 'Avans chek chop etildi', 'Advance check printed')
+      : t('Счёт отправлен на печать и доступен кассиру', 'Hisob chop etishga yuborildi va kassirga ko‘rinadi', 'Bill sent to printer and available to cashier'), 'success')
+  }
+
+  function handleCompleteCashierPayment(pd: CashierPaymentData, fiscalData: FiscalData) {
+    const fiscalIssued = !!(fiscalData?.fiscalSign || fiscalData?.receiptSeq)
+    decrementStock(pd.items, orderModifiers, fiscalIssued)
+    if (selectedTable) {
+      if (directCashierPayment) {
+        deductIngredientStock(pd.items)
+        bumpShiftStat(shiftKey, 'served', 1)
+      }
+      setTables(prev => prev.map(t =>
+        t.id === selectedTable.id ? { ...t, status: 'free' as const } : t
+      ))
+      setAvansPrintedSet(prev => { const next = new Set(prev); next.delete(selectedTable.id); return next })
+      setKitchenSent(prev => { const next = { ...prev }; delete next[selectedTable.id]; return next })
+      setTableOrders(prev => ({ ...prev, [selectedTable.id]: { items: [], comment: '', tags: [], modifiers: [], guestCount: 1 } }))
+      const { dateStr, timeStr } = fiscalReceiptDateTime(fiscalData?.dateTime, 'ru-RU')
+      const baseTotal = pd.items.reduce((s, i) => s + i.total, 0)
+      const serviceTotal = Math.round(baseTotal * pd.servicePercent / 100)
+      const discountTotal = pd.discountType === 'percent'
+        ? Math.round(baseTotal * pd.discountPercent / 100)
+        : pd.discountAmount
+      const paymentTotal = Math.max(0, baseTotal + serviceTotal - discountTotal)
+      setHistory(prev => [{
+        id: Date.now().toString(),
+        tableId: selectedTable.id,
+        tableName: selectedTable.name,
+        zone: selectedTable.zone,
+        timestamp: `${dateStr} ${timeStr}`,
+        itemCount: pd.items.reduce((s, i) => s + i.quantity, 0),
+        total: baseTotal,
+        status: fiscalIssued ? 'paid' : 'sent',
+        paymentMethod: pd.selectedMethod || (pd.splitAmounts ? 'split' as any : undefined),
+        cashPaymentSum: pd.splitAmounts?.cash ?? (pd.selectedMethod === 'cash' ? paymentTotal : 0),
+        cardPaymentSum: pd.splitAmounts?.card ?? (pd.selectedMethod === 'card' ? paymentTotal : 0),
+        uzqrPaymentSum: pd.splitAmounts?.uzqr ?? (pd.selectedMethod === 'uzqr' ? paymentTotal : 0),
+        uzqrPayId: pd.uzqr?.payId || '',
+        createdByRole: userRole,
+        createdByName: staff?.name,
+        createdById: staff?.id,
+        waiterId: hasWaiter(activeOrder, staff?.id) ? activeOrder?.waiterId : undefined,
+        waiterName: hasWaiter(activeOrder, staff?.id) ? activeOrder?.waiterName : undefined,
+        guestCount: pd.guestCount,
+        shiftNumber: shiftNumberStr,
+        items: snapshotOrderItems(pd.items, serviceTotal, discountTotal),
+        vatSum: receiptVat(pd.items, serviceTotal, discountTotal),
+        discountType: pd.discountType,
+        discountPercent: pd.discountPercent,
+        discountAmount: pd.discountAmount,
+        servicePercent: pd.servicePercent,
+        fiscalSign: fiscalIssued ? (fiscalData?.fiscalSign || '') : '',
+        qrCodeUrl: fiscalIssued ? (fiscalData?.qrCodeUrl || '') : '',
+        terminalId: fiscalIssued ? (fiscalData?.terminalId || '') : '',
+        receiptSeq: fiscalIssued ? (fiscalData?.receiptSeq || 0) : 0,
+        cabinetReceiptId: fiscalIssued ? (fiscalData?.receiptId || '') : '',
+        cabinetLocId: fiscalIssued ? (fiscalData?.locId || '') : '',
+        ofdStatus: fiscalIssued ? (fiscalData.ofdStatus || (fiscalData.factoryId ? 'synced' : undefined)) : undefined,
+        factoryId: fiscalIssued ? (fiscalData?.factoryId || '') : '',
+      }, ...prev])
+      bumpShiftStat(shiftKey, 'sales', paymentTotal)
+      // UzQR secondary sync like posvk_mobile: link the fiscal
+      // receipt to the paid invoice. Never blocks completion.
+      if (pd.uzqr?.payId && fiscalData?.qrCodeUrl) {
+        const payId = pd.uzqr.payId
+        const fiscalUrl = fiscalData.qrCodeUrl
+        void (async () => {
+          try {
+            const { uzqrApi } = await import('./services/uzqrApi')
+            const { getCompanyPointKey } = await import('./utils/companyInfo')
+            await uzqrApi.sendReceipt({
+              payId,
+              terminalId: (dataStore.getItem('pos_v2_fm_terminal_id') || '').trim(),
+              licenseKey: getCompanyPointKey().trim(),
+              fiscalReceiptUrl: fiscalUrl,
+            })
+          } catch { /* secondary sync must not fail the sale */ }
+        })()
+      }
+      setOrderItems([])
+      setOrderComment('')
+      setOrderTags([])
+      setOrderModifiers([])
+      setSelectedTable(null)
+    }
+    setCashierLocked(false)
+    setCpDiscountType('percent')
+    setCpDiscountPercent(0)
+    setCpDiscountAmount(0)
+    setCpSelectedMethod(null)
+    setCpSplitAmounts(null)
+    setCpUzqrMeta(null)
+    setMenuEntry(false)
+    setCurrentScreen('tables')
+    showToast(tr('Заказ завершен', 'Buyurtma yakunlandi', 'Order completed'), 'success')
+  }
+
+  function renderCashierPayment(embed = false, selfOrder = false) {
+    return <CashierPayment key={selectedTable?.id ?? 'cashier'} embed={embed} totalSum={orderItems.reduce((sum, item) => sum + item.total, 0)}
+      tableName={selectedTable?.name || ''} guestCount={orderGuestCount} onBack={() => { saveCurrentOrder(); setCurrentScreen(selfOrder || !embed ? 'menu' : 'tables') }}
+      items={orderItems} onItemsChange={setOrderItems} selfOrder={selfOrder} directPayment={directCashierPayment}
+      waiterName={hasWaiter(activeOrder, staff?.id) ? activeOrder?.waiterName : undefined}
+      kitchenTickets={kitchenFeed.tickets}
+      fiscalCheckout={activeOrder?.fiscalCheckout}
+      onSaveFiscalCheckout={async fiscalCheckout => {
+        flushSync(() => { updateOrderMetadata({ fiscalCheckout }) })
+        await dataStore.flushPendingWrites(['pos_v2_tableOrders'])
+      }}
+      onComplete={handleCompleteCashierPayment}
+      onLockChange={locked => {
+        if (locked) saveCurrentOrder()
+        setCashierLocked(locked)
+      }}
+      staffId={staff?.id} userRole={userRole}
+      servicePercent={cpServicePercent} discountType={cpDiscountType} discountPercent={cpDiscountPercent} discountAmount={cpDiscountAmount}
+      selectedMethod={cpSelectedMethod} onDiscountTypeChange={setCpDiscountType} onDiscountPercentChange={setCpDiscountPercent}
+      onDiscountAmountChange={setCpDiscountAmount} onSelectedMethodChange={setCpSelectedMethod}
+      splitAmounts={cpSplitAmounts} onSplitAmountsChange={setCpSplitAmounts} uzqrMeta={cpUzqrMeta} onUzqrMetaChange={setCpUzqrMeta}
+      table={selectedTable} staffName={staff?.name || ''} shiftNumber={shiftNumberStr} />
+  }
+
+  function moveCurrentOrder(target: Table) {
+    if (!selectedTable || !staff || !canAccessOrder(selectedTable.id) || target.status !== 'free' || tableOrders[target.id]?.items.length) return
+    const source = tables.find(table => table.id === selectedTable.id) || selectedTable
+    if (source.status === 'reserved') return
+    const order = { ...tableOrders[source.id], items: orderItems, comment: orderComment, tags: orderTags, modifiers: orderModifiers,
+      guestCount: orderGuestCount, openTime: orderOpenTime, ...orderOwnerForSave(tableOrders[source.id], staff) }
+    setTableOrders(previous => { const next = { ...previous, [target.id]: order }; delete next[source.id]; return next })
+    setKitchenSent(previous => { const next = { ...previous, [target.id]: previous[source.id] || [] }; delete next[source.id]; return next })
+    setTables(previous => previous.map(table => table.id === source.id ? { ...table, status: 'free' as const } : table.id === target.id ? { ...table, status: source.status } : table))
+    setSelectedTable({ ...target, status: source.status })
+    showToast(tr('Заказ перенесён', 'Buyurtma ko‘chirildi', 'Order moved'), 'success')
+  }
+
+  function transferCurrentOrder(waiter: { id: number; name: string }) {
+    if (!selectedTable || !canAccessOrder(selectedTable.id) || !orderItems.length) return
+    updateOrderMetadata({ waiterId: waiter.id, waiterName: waiter.name })
+    setSelectedTable(null); setOrderItems([]); setCurrentScreen('tables')
+    showToast(tr('Заказ передан официанту', 'Buyurtma ofitsiantga topshirildi', 'Order assigned to waiter'), 'success')
+  }
+
+  async function handleExitApp() {
+    const desktop = window.electronAPI
+    if (!desktop?.isDesktop || typeof desktop.exitFullscreen !== 'function') return
+    flushSync(() => saveCurrentOrder())
+    await dataStore.flushPendingWrites(['pos_v2_tableOrders', 'pos_v2_tables', 'pos_v2_kitchen_sent', 'pos_v2_tableBookings'])
+    if (!await desktop.exitFullscreen()) throw new Error('Application did not close')
+  }
+
+  async function handleEndShift(time: string) {
+    if (!staff || finishingShift.current) return
+    finishingShift.current = true
+    try {
+      if (!isNativeMobile()) {
+        const log = loadShiftLog()
+        const entry: ShiftLogEntry = {
+          number: log.reduce((latest, shift) => Math.max(latest, shift.number), 0) + 1,
+          receiptShiftNumber: shiftNumberStr,
+          cashierName: staff.name,
+          userId: staff.id,
+          staffRole: staff.role,
+          openTime: currentShift.startTime,
+          closeTime: time,
+          sales: currentShift.sales || 0,
+          served: currentShift.served || 0,
+        }
+        if (staff.role === 'cashier') {
+          const shiftId = cabinetShiftId(`SHIFT-${shiftNumberStr}-${staff.id}`)
+          await dataStore.flushPendingWrites()
+          await finishCashierShift(staff, { ...entry, id: shiftId, cabinetStatus: 'pending' })
+          void syncCabinetShifts(history, { shiftIds: [shiftId] })
+        } else {
+          dataStore.setItem(SHIFT_LOG_KEY, JSON.stringify([...log, entry]))
+        }
+      }
+      updateShift(shiftKey, { active: false, endTime: time, ending: true })
+      setShiftEndRedirectKey(shiftKey)
+    } finally {
+      finishingShift.current = false
+    }
+  }
+
+  function renderProfile(updateAction?: React.ReactNode) {
+    const activeTableCount = tables.filter(t => t.status === 'ordered' || t.status === 'occupied' || t.status === 'payment_pending').length
+    const networkBlocked = isNativeMobile()
+      ? !!mobileConnection().host && netState.connection !== 'connected'
+      : netState.role === 'neutral'
+    return (
+      <Profile
+        onClose={() => setProfileOpen(false)}
+        onChangeRole={returnToPin}
+        onExit={handleExitApp}
+        updateAction={updateAction}
+        shiftActive={shiftActive}
+        shiftStartTime={shiftStartTime}
+        shiftEndTime={shiftEndTime}
+        shiftEnding={shiftEnding}
+        onShiftStart={(time) => { updateShift(shiftKey, { active: true, startTime: time, number: shiftNumber + 1, sales: 0, served: 0 }) }}
+        onShiftEnd={handleEndShift}
+        activeTableCount={activeTableCount}
+        userRole={userRole}
+        staffName={staff?.name || tr('Пользователь', 'Foydalanuvchi', 'User')}
+        staffId={staff ? `${userRole === 'cashier' ? 'CSH' : userRole === 'admin' ? 'ADM' : 'WTR'}-${String(staff.id).padStart(3, '0')}` : '—'}
+        staffPhone={staff?.phone || '—'}
+        shiftNumber={shiftNumber > 0 ? shiftNumberStr : '—'}
+        shiftSales={currentShift.sales || 0}
+        shiftServed={currentShift.served || 0}
+        networkBlocked={networkBlocked}
+      />
+    )
   }
 
   function renderScreen() {
     if (isNativeMobile() && currentScreen === 'fiscal_module') return null
     switch (currentScreen) {
+      case 'kitchen_display':
+        return staff?.role === 'kitchen' ? <KitchenDisplay staff={staff} /> : null
       case 'tables':
         return <TableMap tables={tables} tableOrders={tableOrders} tableBookings={tableBookings} staffName={staff?.name || ''} role={userRole} reservingMode={reservingMode} onSelectTable={handleSelectTable} onSaveBooking={handleSaveBooking} onCancelReservingMode={() => { setReservingMode(false) }} onUpdateStatus={(id, status) => setTables(prev => prev.map(t => t.id === id ? { ...t, status } : t))} />
+      case 'cashier_payment':
       case 'menu':
         if (userRole === 'waiter' || userRole === 'cashier') {
+          const isCashier = userRole === 'cashier'
+          const waiterOrder = isCashier && hasWaiter(activeOrder, staff?.id)
+          const readOnly = waiterOrder && currentTable?.status !== 'payment_pending'
+          const cashierHandoff = isCashier && currentTable?.status === 'payment_pending' && (waiterOrder || !activeOrder?.cashierId)
+          const settling = isCashier && currentScreen === 'cashier_payment'
           return (
             <WaiterMenu
-              selectedTable={selectedTable}
-              items={orderItems}
-              onItemsChange={setOrderItems}
+              key={selectedTable?.id}
+              selectedTable={currentTable}
+              items={readOnly ? activeOrder?.items || [] : orderItems}
+              onItemsChange={next => {
+                setOrderItems(next)
+                if (currentTable?.status === 'payment_pending' && !cashierHandoff && JSON.stringify(next) !== JSON.stringify(orderItems)) {
+                  setTables(previous => previous.map(table => table.id === currentTable.id ? { ...table, status: 'ordered' as const } : table))
+                }
+              }}
+              deliveredQuantities={selectedTable ? legacyDelivered(selectedTable.id) : {}}
+              billOrderNum={activeOrder?.billOrderNum}
+              billPrintedAt={activeOrder?.billPrintedAt}
+              shiftNumber={shiftNumberStr}
+              onConfirmDelivery={confirmDelivery}
+              onBillNumber={number => updateOrderMetadata({ billOrderNum: number })}
+              onBillPrinted={markBillPrinted}
+              cashierPanel={cashierHandoff || settling || directCashierPayment ? renderCashierPayment(true, settling && !cashierHandoff) : undefined}
+              cashierLocked={cashierLocked || settling}
+              availableTables={tables.filter(table => table.status === 'free' && table.id !== selectedTable?.id && !tableOrders[table.id]?.items.length)}
+              staffId={staff?.id}
+              onMoveTable={userRole === 'waiter' && selectedTable?.status !== 'reserved' ? moveCurrentOrder : undefined}
+              onTransferWaiter={userRole === 'waiter' && orderItems.length > 0 ? transferCurrentOrder : undefined}
               guestCount={orderGuestCount}
               onGuestCountChange={setOrderGuestCount}
               onBack={() => { saveCurrentOrder(); setCurrentScreen('tables') }}
               onKitchenPrinted={handlePrint}
               onKitchenProgress={handleKitchenProgress}
-              onCancelOrder={userRole === 'waiter' ? handleCancelOrder : undefined}
-              onReserveTable={userRole === 'waiter' ? handleReserveFromOrder : undefined}
-              isReserved={userRole === 'waiter' && !!(selectedTable && tableBookings[selectedTable.id])}
-              onCancelBooking={userRole === 'waiter' ? handleCancelBooking : undefined}
-              orderActionsLocked={userRole === 'waiter' && (selectedTable?.status === 'occupied' || selectedTable?.status === 'payment_pending')}
-              onPayment={userRole === 'cashier' ? () => { saveCurrentOrder(); setCurrentScreen('cashier_payment') } : undefined}
+              onKitchenScreenSend={kitchenScreenMode ? handleKitchenScreenSend : undefined}
+              kitchenTickets={kitchenFeed.tickets}
+              kitchenLoadError={kitchenLoadError}
+              readOnly={readOnly}
+              onCancelOrder={handleCancelOrder}
+              onReserveTable={handleReserveFromOrder}
+              isReserved={currentTable?.status === 'reserved'}
+              onCancelBooking={handleCancelBooking}
+              orderActionsLocked={currentTable?.status === 'occupied' || currentTable?.status === 'payment_pending'}
+              onPayBill={isCashier && !readOnly ? () => {
+                if (!selectedTable || currentTable?.status !== 'payment_pending' || !activeOrder?.billPrintedAt ||
+                  !canIssueBill(orderItems, readyItems, legacyDelivered(selectedTable.id))) return
+                saveCurrentOrder()
+                setCurrentScreen('cashier_payment')
+              } : undefined}
+              userRole={userRole}
               staffName={staff?.name || tr('Пользователь', 'Foydalanuvchi', 'User')}
               orderOpenTime={orderOpenTime}
-              kitchenSent={selectedTable ? (kitchenSent[selectedTable.id] || []) : []}
+              kitchenSent={sentItems}
+              kitchenReady={readyItems}
               orderComment={orderComment}
               onOrderCommentChange={setOrderComment}
               orderTags={orderTags}
@@ -1026,6 +1338,7 @@ function App() {
             />
           )
         }
+        if (currentScreen === 'cashier_payment') return renderCashierPayment()
         return (
           <MenuSelection
             selectedTable={selectedTable}
@@ -1080,7 +1393,7 @@ function App() {
           />
         )
       case 'history':
-        return <OrderHistory history={history} role={userRole} />
+        return <OrderHistory history={history.filter(entry => entry.createdByRole !== 'waiter' && (userRole !== 'waiter' || (entry.waiterId ? entry.waiterId === staff?.id : entry.waiterName === staff?.name)))} role={userRole} />
       case 'orders':
         return (
           <WaiterOrders
@@ -1116,158 +1429,25 @@ function App() {
             avansPrinted={selectedTable ? avansPrintedSet.has(selectedTable.id) : false}
           />
         )
-      case 'cashier_payment':
-        return (
-          <CashierPayment
-            totalSum={orderItems.reduce((s, i) => s + i.total, 0)}
-            tableName={selectedTable?.name || ''}
-            guestCount={orderGuestCount}
-            onBack={() => { saveCurrentOrder(); setCurrentScreen('menu') }}
-            items={orderItems}
-            onContinue={(data) => { setCashierPaymentData(data); setCurrentScreen('check_receipt') }}
-            servicePercent={cpServicePercent}
-            discountType={cpDiscountType}
-            discountPercent={cpDiscountPercent}
-            discountAmount={cpDiscountAmount}
-            selectedMethod={cpSelectedMethod}
-            onServicePercentChange={setCpServicePercent}
-            onDiscountTypeChange={setCpDiscountType}
-            onDiscountPercentChange={setCpDiscountPercent}
-            onDiscountAmountChange={setCpDiscountAmount}
-            onSelectedMethodChange={setCpSelectedMethod}
-            splitAmounts={cpSplitAmounts}
-            onSplitAmountsChange={setCpSplitAmounts}
-            uzqrMeta={cpUzqrMeta}
-            onUzqrMetaChange={setCpUzqrMeta}
-          />
-        )
-      case 'check_receipt': {
-        const pd = cashierPaymentData
-        return pd ? (
-          <CheckReceipt
-            items={pd.items}
-            tableName={pd.tableName}
-            guestCount={pd.guestCount}
-            staffName={staff?.name || tr('Пользователь', 'Foydalanuvchi', 'User')}
-            staffId={staff?.id || 1}
-            userRole={userRole}
-            shiftNumber={shiftNumberStr}
-            servicePercent={pd.servicePercent}
-            discountType={pd.discountType}
-            discountPercent={pd.discountPercent}
-            discountAmount={pd.discountAmount}
-            selectedMethod={pd.selectedMethod}
-            splitAmounts={pd.splitAmounts || null}
-            uzqr={pd.uzqr}
-            onBack={() => { saveCurrentOrder(); setCurrentScreen('cashier_payment') }}
-            onComplete={(fiscalData?: { fiscalSign?: string; qrCodeUrl?: string; terminalId?: string; receiptSeq?: number; receiptId?: string; locId?: string; factoryId?: string; queuedId?: string }) => {
-              decrementStock(pd.items, orderModifiers)
-              if (selectedTable) {
-                setTables(prev => prev.map(t =>
-                  t.id === selectedTable.id ? { ...t, status: 'free' as const } : t
-                ))
-                setAvansPrintedSet(prev => { const next = new Set(prev); next.delete(selectedTable.id); return next })
-      setTableOrders(prev => ({ ...prev, [selectedTable.id]: { items: [], comment: '', tags: [], modifiers: [], guestCount: 1 } }))
-                const now = new Date()
-                const dateStr = now.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
-                const timeStr = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-                const fiscalIssued = !!(fiscalData?.fiscalSign || fiscalData?.receiptSeq)
-                const baseTotal = pd.items.reduce((s, i) => s + i.total, 0)
-                const serviceTotal = Math.round(baseTotal * pd.servicePercent / 100)
-                const discountTotal = pd.discountType === 'percent'
-                  ? Math.round(baseTotal * pd.discountPercent / 100)
-                  : pd.discountAmount
-                const paymentTotal = Math.max(0, baseTotal + serviceTotal - discountTotal)
-                setHistory(prev => [{
-                  id: Date.now().toString(),
-                  tableId: selectedTable.id,
-                  tableName: selectedTable.name,
-                  zone: selectedTable.zone,
-                  timestamp: `${dateStr} ${timeStr}`,
-                  itemCount: pd.items.reduce((s, i) => s + i.quantity, 0),
-                  total: baseTotal,
-                  status: fiscalIssued ? 'paid' : 'sent',
-                  paymentMethod: pd.selectedMethod || (pd.splitAmounts ? 'split' as any : undefined),
-                  cashPaymentSum: pd.splitAmounts?.cash ?? (pd.selectedMethod === 'cash' ? paymentTotal : 0),
-                  cardPaymentSum: pd.splitAmounts?.card ?? (pd.selectedMethod === 'card' ? paymentTotal : 0),
-                  uzqrPaymentSum: pd.splitAmounts?.uzqr ?? (pd.selectedMethod === 'uzqr' ? paymentTotal : 0),
-                  uzqrPayId: pd.uzqr?.payId || '',
-                  createdByRole: userRole,
-                  createdByName: staff?.name,
-                  guestCount: pd.guestCount,
-                  shiftNumber: shiftNumberStr,
-                  items: snapshotOrderItems(pd.items, serviceTotal, discountTotal),
-                  vatSum: receiptVat(pd.items, serviceTotal, discountTotal),
-                  discountType: pd.discountType,
-                  discountPercent: pd.discountPercent,
-                  discountAmount: pd.discountAmount,
-                  servicePercent: pd.servicePercent,
-                  fiscalSign: fiscalIssued ? (fiscalData?.fiscalSign || '') : '',
-                  qrCodeUrl: fiscalIssued ? (fiscalData?.qrCodeUrl || '') : '',
-                  terminalId: fiscalIssued ? (fiscalData?.terminalId || '') : '',
-                  receiptSeq: fiscalIssued ? (fiscalData?.receiptSeq || 0) : 0,
-                  cabinetReceiptId: fiscalIssued ? (fiscalData?.receiptId || '') : '',
-                  cabinetLocId: fiscalIssued ? (fiscalData?.locId || '') : '',
-                  ofdStatus: fiscalIssued ? ((fiscalData as any)?.ofdStatus || (fiscalData?.factoryId ? 'synced' : undefined)) : undefined,
-                  factoryId: fiscalIssued ? (fiscalData?.factoryId || '') : '',
-                  fiscalQueueId: fiscalIssued ? undefined : fiscalData?.queuedId,
-                }, ...prev])
-                bumpShiftStat(shiftKey, 'sales', paymentTotal)
-                // UzQR secondary sync like posvk_mobile: link the fiscal
-                // receipt to the paid invoice. Never blocks completion.
-                if (pd.uzqr?.payId && fiscalData?.qrCodeUrl) {
-                  const payId = pd.uzqr.payId
-                  const fiscalUrl = fiscalData.qrCodeUrl
-                  void (async () => {
-                    try {
-                      const { uzqrApi } = await import('./services/uzqrApi')
-                      const { getCompanyPointKey } = await import('./utils/companyInfo')
-                      await uzqrApi.sendReceipt({
-                        payId,
-                        terminalId: (dataStore.getItem('pos_v2_fm_terminal_id') || '').trim(),
-                        licenseKey: getCompanyPointKey().trim(),
-                        fiscalReceiptUrl: fiscalUrl,
-                      })
-                    } catch { /* secondary sync must not fail the sale */ }
-                  })()
-                }
-                setOrderItems([])
-                setOrderComment('')
-                setOrderTags([])
-                setOrderModifiers([])
-              }
-              setCashierPaymentData(null)
-              setCpSplitAmounts(null)
-              setCpUzqrMeta(null)
-              setMenuEntry(false)
-              setCurrentScreen('tables')
-              showToast(tr('Заказ завершен', 'Buyurtma yakunlandi', 'Order completed'))
-            }}
-          />
-        ) : null
-      }
       case 'admin_dashboard':
-        return <AdminDashboard history={history} tables={tables} tableOrders={tableOrders} />
+        return <AdminDashboard history={history} tables={tables} tableOrders={tableOrders} onNavigate={handleNavigate} />
       case 'admin_branches':
         return <AdminBranches />
       case 'admin_tables':
-        return <AdminTables tables={tables} tableOrders={tableOrders} tableBookings={tableBookings} staffName={staff?.name || ''} onTablesChange={setTables} />
+        return <AdminTables tables={tables} tableOrders={tableOrders} tableBookings={tableBookings} onTablesChange={setTables} />
       case 'admin_roles':
         return <AdminRoles />
       case 'admin_history':
-        return <AdminHistory history={history} />
+        return <AdminHistory key={reportsPreset?.key || 'history'} history={history} presetDateFrom={reportsPreset?.from} presetDateTo={reportsPreset?.to} />
       case 'admin_menu':
         return <AdminMenu />
-      case 'admin_stock':
-        return <AdminStock />
       case 'admin_ingredients':
         return <AdminIngredients />
       case 'admin_settings':
-        return <AdminSettings onLogout={() => { dataStore.removeItem(SESSION_KEY); setPhase('login'); setStaff(null) }} onChangeRole={() => setPhase('pin')} onDataDeleted={handleDataDeleted} />
+        return <AdminSettings staff={staff || undefined} directCashierPayment={directCashierPaymentEnabled}
+          onLogout={() => { dataStore.removeItem(SESSION_KEY); setPhase('login'); setStaff(null) }} onDataDeleted={handleDataDeleted} />
       case 'admin_modifiers':
         return <AdminModifiers />
-      case 'admin_reports':
-        return <AdminReports history={history} presetDateFrom={reportsPreset?.from} presetDateTo={reportsPreset?.to} presetKey={reportsPreset?.key} onPresetConsumed={() => setReportsPreset(null)} />
       case 'admin_shift':
         return <AdminShift history={history} onShowShiftChecks={openShiftChecks} />
       case 'admin_support':
@@ -1278,55 +1458,10 @@ function App() {
         return <AdminSalary shiftLog={shiftLog} />
       case 'fiscal_module':
         return <FiscalModule onFmModuleChanged={(info) => setFmChange(info)} />
+      case 'z_reports':
+        return staff?.role === 'cashier' ? <ZReports staff={staff} /> : null
       case 'profile':
-        const activeTableCount = tables.filter(t => t.status === 'ordered' || t.status === 'occupied' || t.status === 'payment_pending').length
-        const networkBlocked = isNativeMobile()
-          ? !!mobileConnection().host && netState.connection !== 'connected'
-          : netState.role === 'neutral'
-        return (
-          <Profile
-            onChangeRole={() => setPhase('pin')}
-            shiftActive={shiftActive}
-            shiftStartTime={shiftStartTime}
-            shiftEndTime={shiftEndTime}
-            shiftEnding={shiftEnding}
-            onShiftStart={(time) => { updateShift(shiftKey, { active: true, startTime: time, number: shiftNumber + 1, sales: 0, served: 0 }) }}
-            onShiftEnd={(time) => {
-              if (isNativeMobile()) {
-                updateShift(shiftKey, { active: false, endTime: time, ending: true })
-                setShiftEndRedirectKey(shiftKey)
-                return
-              }
-              const nextNumber = (shiftLog.reduce((m, e) => Math.max(m, e.number), 0)) + 1
-              const receiptNumber = shiftNumberStr
-              const entry: ShiftLogEntry = {
-                id: cabinetShiftId(`SHIFT-${receiptNumber}-${staff?.id || 1}`),
-                number: nextNumber,
-                receiptShiftNumber: receiptNumber,
-                cashierName: staff?.name || '',
-                userId: Number(staff?.id || 0),
-                openTime: currentShift.startTime,
-                closeTime: time,
-                sales: currentShift.sales || 0,
-                served: currentShift.served || 0,
-                cabinetStatus: 'pending',
-              }
-              appendShiftLog(entry)
-              setTimeout(() => { void syncCabinetShifts(history, { shiftIds: [entry.id!] }) }, 0)
-              updateShift(shiftKey, { endTime: time, ending: true })
-              setShiftEndRedirectKey(shiftKey)
-            }}
-            activeTableCount={activeTableCount}
-            userRole={userRole}
-            staffName={staff?.name || tr('Пользователь', 'Foydalanuvchi', 'User')}
-            staffId={staff ? `${userRole === 'cashier' ? 'CSH' : userRole === 'admin' ? 'ADM' : 'WTR'}-${String(staff.id).padStart(3, '0')}` : '—'}
-            staffPhone={staff?.phone || '—'}
-            shiftNumber={shiftNumber > 0 ? shiftNumberStr : '—'}
-            shiftSales={currentShift.sales || 0}
-            shiftServed={currentShift.served || 0}
-            networkBlocked={networkBlocked}
-          />
-        )
+        return renderProfile()
       default:
         return <TableMap tables={tables} tableOrders={tableOrders} staffName={staff?.name || ''} role={userRole} onSelectTable={handleSelectTable} onUpdateStatus={(id, status) => setTables(prev => prev.map(t => t.id === id ? { ...t, status } : t))} />
     }
@@ -1337,11 +1472,20 @@ function App() {
       <Layout
         currentScreen={currentScreen}
         onNavigate={handleNavigate}
+        onProfile={() => handleNavigate('profile')}
+        renderAdminProfile={renderProfile}
+        profileOpen={profileOpen}
         staffName={staff?.name || tr('Пользователь', 'Foydalanuvchi', 'User')}
-        onLogout={() => { dataStore.removeItem(SESSION_KEY); setPhase('login'); setStaff(null) }}
+        onLogout={() => {
+          if (kitchenSending.current || finishingShift.current) return
+          if (cashierLocked) { showToast(tr('Сначала завершите оплату', 'Avval to‘lovni yakunlang', 'Complete payment first')); return }
+          saveCurrentOrder()
+          setPhase('pin')
+        }}
         role={userRole}
       >
         {renderScreen()}
+        {profileOpen && userRole !== 'admin' && renderProfile()}
         {bookingModalTable && (
           <BookingModal
             table={bookingModalTable}
@@ -1349,11 +1493,7 @@ function App() {
             onClose={() => setBookingModalTable(null)}
           />
         )}
-        {toast && (
-          <div className="toast-overlay">
-            <div className="toast-msg">{toast}</div>
-          </div>
-        )}
+        {toast && (userRole === 'admin' ? <div className="toast-overlay"><div className="toast-msg">{toast.message}</div></div> : <PosToast message={toast.message} tone={toast.tone} />)}
         {fmChange && (
           <div className="modal-overlay">
             <div className="modal-content" onClick={e => e.stopPropagation()}>

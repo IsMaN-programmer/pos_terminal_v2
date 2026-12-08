@@ -4,22 +4,8 @@ import type { HistoryEntry } from '../data/types'
 import { dataStore } from '../services/dataStore'
 import { useT } from '../i18n'
 import { CalendarIcon } from './Icons'
-import { SHIFT_LOG_KEY, syncCabinetShifts, receiptShiftNumber, type ShiftCabinetStatus } from '../services/shiftSync'
-
-export interface ShiftLogEntry {
-  id?: string
-  number: number
-  receiptShiftNumber?: string
-  cashierName: string
-  userId?: number
-  openTime: string
-  closeTime: string
-  sales: number
-  served: number
-  cabinetStatus?: ShiftCabinetStatus
-  cabinetError?: string
-  cabinetSyncedAt?: string
-}
+import { SHIFT_LOG_KEY, loadCashierShiftLog, syncCabinetShifts, receiptShiftNumber, type SyncableShiftLogEntry as ShiftLogEntry } from '../services/shiftSync'
+import { ROLE_STAFF_KEY } from '../utils/adminData'
 
 interface AdminShiftProps {
   history?: HistoryEntry[]
@@ -27,11 +13,6 @@ interface AdminShiftProps {
 }
 
 const PAGE_SIZE = 8
-
-function loadShiftLog(): ShiftLogEntry[] {
-  try { return JSON.parse(dataStore.getItem(SHIFT_LOG_KEY) || '[]') } catch { return [] }
-}
-
 
 function entryItogo(e: HistoryEntry): number {
   const service = Math.round(e.total * (e.servicePercent || 0) / 100)
@@ -71,7 +52,7 @@ function shiftTotalFor(history: HistoryEntry[], shift: ShiftLogEntry): number {
 
 export default function AdminShift({ history = [], onShowShiftChecks }: AdminShiftProps) {
   const t = useT()
-  const [log, setLog] = useState<ShiftLogEntry[]>(loadShiftLog)
+  const [log, setLog] = useState(loadCashierShiftLog)
   const [showDatePicker, setShowDatePicker] = useState(false)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -102,8 +83,10 @@ export default function AdminShift({ history = [], onShowShiftChecks }: AdminShi
   }
 
   useEffect(() => {
-    const unsub = dataStore.subscribe(SHIFT_LOG_KEY, () => setLog(loadShiftLog()))
-    return unsub
+    const refresh = () => setLog(loadCashierShiftLog())
+    const unsubscribeLog = dataStore.subscribe(SHIFT_LOG_KEY, refresh)
+    const unsubscribeStaff = dataStore.subscribe(ROLE_STAFF_KEY, refresh)
+    return () => { unsubscribeLog(); unsubscribeStaff() }
   }, [])
 
   const sorted = [...log].sort((a, b) => b.number - a.number)
@@ -172,10 +155,6 @@ export default function AdminShift({ history = [], onShowShiftChecks }: AdminShi
 
   return (
     <div className="screen history-screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Смена', 'Smena', 'Shift')}</h1>
-      </div>
-
       <div className="history-toolbar">
         <div className="history-toolbar-left">
           <div className="history-date-wrap">

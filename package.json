@@ -1,7 +1,7 @@
 {
   "name": "pos-terminal-v2",
   "private": true,
-  "version": "2.0.2",
+  "version": "2.0.3",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -50,7 +50,7 @@
   },
   "build": {
     "appId": "uz.posvk.posterminal",
-    "productName": "POS Terminal v2",
+    "productName": "POS Terminal Kassa",
     "directories": {
       "output": "release"
     },
@@ -80,14 +80,14 @@
       "target": [
         "nsis"
       ],
-      "icon": "public/logo.png"
+      "icon": "public/pos-design/app-icon.png"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "POS Terminal v2"
+      "shortcutName": "POS Terminal Kassa"
     }
   },
   "allowScripts": {
@@ -95,6 +95,7 @@
     "electron-winstaller@5.4.0": true
   },
   "overrides": {
+    "minimatch@>=7 <11.0.1": "^11.0.5",
     "tar": "^7.5.22",
     "uuid": "^11.1.1"
   }

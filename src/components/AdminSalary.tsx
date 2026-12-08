@@ -141,10 +141,6 @@ export default function AdminSalary({ shiftLog = [] }: { shiftLog?: SalaryShift[
 
   return (
     <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Зарплаты', 'Maoshlar', 'Salaries')}</h1>
-      </div>
-
       <div className="orders-stats" style={{ marginBottom: 16 }}>
         <div className="orders-stat">
           <span className="orders-stat-value">{Math.round(totalHours * 100) / 100}</span>

@@ -1,22 +1,21 @@
-import { receiptVat, snapshotOrderItems } from './vat'
+import { snapshotOrderItems } from './vat'
+import { calculateOrderTotals, loadServicePercent } from './orderTotals'
 import { dataStore } from '../services/dataStore'
 import type { OrderItem } from '../data/types'
 import type { Table } from '../data/types'
-import { fiscalDriveApi } from '../services/fiscalDriveApi'
 import { getCompanyTin, getCompanyName, getCompanyAddress, getCompanyPhone, fetchAndStoreCompanyData } from './companyInfo'
 import { buildAvansReceiptHtml, printReceiptHtml, type PaperSize } from './receiptHtml'
 import { formatAvansReceipt, printText, resolveLogicalPrinter } from './printService'
 import { locale, tr } from '../i18n'
-import { isNativeMobile } from '../services/capacitor'
 
 const PRINTERS_KEY = 'pos_v2_printer_name'
 const PAPER_KEY = 'pos_v2_paper_size'
 const WAITER_PRINTERS_KEY = 'pos_v2_waiter_printer_name'
 const ORDER_COUNTER_KEY = 'pos_v2_order_counter'
 
-const ROLE_LABELS: Record<string, string> = { waiter: tr('Официант', 'Ofitsiant', 'Waiter'), cashier: tr('Кассир', 'Kassir', 'Cashier'), admin: tr('Администратор', 'Administrator', 'Administrator') }
 
-export async function getAvansPrinter(): Promise<string> {
+export async function getAvansPrinter(userRole = 'waiter'): Promise<string> {
+  if (userRole === 'cashier') return resolveLogicalPrinter('receipt')
   const resolved = await resolveLogicalPrinter('waiter')
   if (resolved) return resolved
   return dataStore.getItem(WAITER_PRINTERS_KEY) || dataStore.getItem(PRINTERS_KEY) || ''
@@ -44,11 +43,13 @@ export interface AvansPrintParams {
   userRole: string
   shiftNumber?: string
   orderNum: number
+  servicePercent?: number
 }
 
 export async function runAvansPrint(params: AvansPrintParams): Promise<void> {
   const { orderItems, table, guestCount, staffName, userRole, shiftNumber = '001', orderNum } = params
-  const printer = await getAvansPrinter()
+  const printer = await getAvansPrinter(userRole)
+  const destination = userRole === 'cashier' ? 'receipt' : 'waiter'
   const paperSize: PaperSize = ((dataStore.getItem(PAPER_KEY) as PaperSize) || '58')
   const now = new Date()
   const dateStr = now.toLocaleDateString(locale(), { day: '2-digit', month: '2-digit', year: 'numeric' })
@@ -69,35 +70,23 @@ export async function runAvansPrint(params: AvansPrintParams): Promise<void> {
     }
   } catch {}
 
-  let fmTerminalId = ''
-  try {
-    const data = await fiscalDriveApi.listFiscalDrives()
-    const list = Array.isArray(data) ? data : (Array.isArray((data as any)?.data) ? (data as any).data : [])
-    if (list.length > 0) {
-      const factoryId = list[0].FactoryID || list[0].factoryId || ''
-      if (factoryId) {
-        const info = await fiscalDriveApi.getFiscalMemoryInfo(factoryId)
-        const i = info?.data || info || {}
-        fmTerminalId = i.TerminalID || i.terminalId || i.terminal_id || ''
-      }
-    }
-  } catch {}
+  const servicePercent = params.servicePercent ?? loadServicePercent()
+  const totals = calculateOrderTotals(orderItems, servicePercent)
+  const subtotal = totals.subtotal
+  const vat = totals.vat
+  const roleLabel = userRole === 'waiter' ? tr('Официант', 'Ofitsiant', 'Waiter') : userRole === 'cashier' ? tr('Кассир', 'Kassir', 'Cashier') : tr('Администратор', 'Administrator', 'Administrator')
 
-  const subtotal = orderItems.reduce((s, i) => s + i.total, 0)
-  const vat = Math.round(receiptVat(orderItems))
-  const roleLabel = ROLE_LABELS[userRole] || userRole
-
-  const items = snapshotOrderItems(orderItems)
+  const items = snapshotOrderItems(orderItems, totals.service)
 
   const html = buildAvansReceiptHtml({
     orgName: orgName || '—', orgAddress: orgAddress || '', orgPhone: orgPhone || '',
     orgStir: orgStir || '—', dateStr, timeStr, orderNum,
     tableLabel: table?.name || '—', guestCount, staffName, roleLabel, shiftNumber,
-    items, total: subtotal, vat, fmTerminalId,
+    items, total: totals.total, subtotal, serviceAmount: totals.service, servicePercent, vat, fmTerminalId: '',
   })
 
   try {
-    await printReceiptHtml(printer, html, paperSize, 'waiter')
+    await printReceiptHtml(printer, html, paperSize, destination)
   } catch (e) {
     console.error('Печать изображением не удалась, пробуем текстом:', e)
     try {
@@ -105,12 +94,11 @@ export async function runAvansPrint(params: AvansPrintParams): Promise<void> {
         orgName: orgName || '—', orgAddress: orgAddress || '', orgPhone: orgPhone || '',
         orgStir: orgStir || '—', dateStr, timeStr, orderNum,
         tableLabel: table?.name || '—', guestCount, staffName, roleLabel, shiftNumber,
-        items, total: subtotal, vat, fmTerminalId,
+        items, total: totals.total, subtotal, serviceAmount: totals.service, servicePercent, vat, fmTerminalId: '',
       }, paperSize)
-      await printText(printer, text, 'waiter')
+      await printText(printer, text, destination)
     } catch (e2) {
-      if (isNativeMobile()) throw e2
-      alert(tr('Ошибка печати: ' + (e2 instanceof Error ? e2.message : 'неизвестная ошибка'), "Chop etish xatosi: " + (e2 instanceof Error ? e2.message : "noma'lum xato")))
+      throw e2
     }
   }
 }

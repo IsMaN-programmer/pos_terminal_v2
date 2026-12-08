@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 
 const isDev = !app.isPackaged
+const productName = 'POS Terminal Kassa'
 const BACKEND_PORT = process.env.PORT || 5000
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
 
@@ -146,6 +147,7 @@ async function createWindow() {
   await ensureBackend()
 
   mainWindow = new BrowserWindow({
+    title: productName,
     width: 1440,
     height: 900,
     minWidth: 1024,
@@ -153,7 +155,7 @@ async function createWindow() {
     fullscreen: app.isPackaged,
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',
-    icon: path.join(__dirname, '..', 'public', 'logo.png'),
+    icon: path.join(__dirname, '..', 'public', 'pos-design', 'app-icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -183,6 +185,7 @@ function buildFailPage(masterIp, errorDesc) {
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<title>${productName}</title>
 <style>
   body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; background: #f1f5f9; display: flex; align-items: center; justify-content: center; height: 100vh; }
   .card { background: #fff; border-radius: 16px; padding: 40px 48px; box-shadow: 0 8px 30px rgba(0,0,0,0.12); text-align: center; max-width: 440px; }

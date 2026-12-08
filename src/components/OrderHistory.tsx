@@ -1,38 +1,35 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import type { HistoryEntry } from '../data/types'
-import { CalendarIcon, TableIcon, FoodIcon } from './Icons'
 import { useT, tr } from '../i18n'
 import PrintLoadingModal from './PrintLoadingModal'
-import { getPhoto } from '../utils/menuPhotos'
 import { getAvansPrinter } from '../utils/avansPrint'
 import { resolveLogicalPrinter } from '../utils/printService'
-import { printAvansCopy, printFiscalCopy } from '../utils/historyPrint'
-import sheetIcon from '../assets/icons/sheet.png'
-import totalOrdersIcon from '../assets/icons/total-orders.svg'
-import sentIcon from '../assets/icons/sent.svg'
-import paidIcon from '../assets/icons/paid.svg'
-import cancelledIcon from '../assets/icons/cancelled.svg'
-import totalAmountIcon from '../assets/icons/total-amount.svg'
+import { historyReceiptWithItems, printAvansCopy, printFiscalCopy } from '../utils/historyPrint'
 import { fetchCabinetReceiptItems, type CabinetReceiptItem } from '../services/receiptSync'
-import { entryItogo, entryQqs } from '../utils/historyTotals'
+import { entryDiscount, entryItogo, entryQqs, entryService } from '../utils/historyTotals'
+import { tableLabel, zoneLabel } from './PosTableMap'
+import PosToast, { type ToastTone } from './PosToast'
+import PosIcon from './PosIcon'
+import QRCode from 'qrcode'
+import { useCabinetHistory } from './useCabinetHistory'
+import { AdminGlyph } from './AdminUi'
 
 interface OrderHistoryProps {
   history?: HistoryEntry[]
   role?: string
 }
 
-const PAGE_SIZE = 8
-
 const ZONES = ['Все зоны', 'ОСНОВНОЙ ЗАЛ', 'ТЕРРАСА', 'VIP ЗОНА']
+const todayISO = () => { const day = new Date(); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}` }
 
-const ROLE_LABELS: Record<string, string> = {
-  waiter: tr('Официант', 'Ofitsiant', 'Waiter'),
-  cashier: tr('Кассир', 'Kassir', 'Cashier'),
-  admin: tr('Администратор', 'Administrator', 'Administrator'),
-}
 
 export default function OrderHistory({ history = [], role = 'waiter' }: OrderHistoryProps) {
   const t = useT()
+  const ROLE_LABELS: Record<string, string> = {
+    waiter: tr('Официант', 'Ofitsiant', 'Waiter'),
+    cashier: tr('Кассир', 'Kassir', 'Cashier'),
+    admin: tr('Администратор', 'Administrator', 'Administrator'),
+  }
 
   const CASHIER_STATUS_CONFIG: Record<string, { label: string; className: string }> = {
     sent: { label: t('Ожидает оплаты', 'To\'lov kutilmoqda', 'Awaiting payment'), className: 'hist-status-pending' },
@@ -47,33 +44,64 @@ export default function OrderHistory({ history = [], role = 'waiter' }: OrderHis
 
   const statusConfig = role === 'cashier' ? CASHIER_STATUS_CONFIG : WAITER_STATUS_CONFIG
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [period, setPeriod] = useState('day')
   const [zoneFilter, setZoneFilter] = useState('Все зоны')
   const [showDatePicker, setShowDatePicker] = useState(false)
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const [dateFrom, setDateFrom] = useState(todayISO)
+  const [dateTo, setDateTo] = useState(todayISO)
   const [currentPage, setCurrentPage] = useState(1)
+  const [pageSize, setPageSize] = useState(9)
+  const tableWrap = useRef<HTMLDivElement>(null)
   const [showPageMenu, setShowPageMenu] = useState(false)
-  const [activeEntry, setActiveEntry] = useState<HistoryEntry | null>(null)
-  const [detailItems, setDetailItems] = useState<CabinetReceiptItem[] | null>(null)
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const activeEntry = history.find(entry => entry.id === activeId)
+  const [receiptDetails, setReceiptDetails] = useState<{ locId: string; items: CabinetReceiptItem[] } | null>(null)
+  const [qrImage, setQrImage] = useState('')
   const [printingEntry, setPrintingEntry] = useState<HistoryEntry | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [toastTone, setToastTone] = useState<ToastTone>('error')
 
-  function showToastMsg(msg: string) {
+  function showToastMsg(msg: string, tone: ToastTone = 'error') {
     setToast(msg)
+    setToastTone(tone)
     setTimeout(() => setToast(null), 2500)
   }
+  const { syncing, refresh } = useCabinetHistory(role === 'cashier', showToastMsg)
+  const detailsFromCabinet = activeEntry && !activeEntry.items?.length ? activeEntry.cabinetLocId : ''
+  const detailItems = receiptDetails && receiptDetails.locId === detailsFromCabinet ? receiptDetails.items : null
+  useEffect(() => {
+    const wrap = tableWrap.current
+    if (!wrap) return
+    const update = () => {
+      if (!wrap.isConnected) return
+      const unit = Math.min(1, Math.max(.65, Math.min(innerWidth / 1440, innerHeight / 1024)))
+      const header = wrap.querySelector('thead')?.getBoundingClientRect().height || 44 * unit
+      const row = wrap.querySelector('tbody tr')?.getBoundingClientRect().height || 62 * unit
+      const next = Math.max(1, Math.min(9, Math.floor((wrap.clientHeight - header) / Math.max(62 * unit, row))))
+      setPageSize(previous => previous === next ? previous : next)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(wrap); update(); void document.fonts.ready.then(update)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
-    if (!activeEntry) { setDetailItems(null); return }
-    const locId = activeEntry.cabinetLocId
-    if (locId) {
-      fetchCabinetReceiptItems(locId).then(setDetailItems).catch(() => setDetailItems(null))
-    } else {
-      setDetailItems(null)
-    }
+    if (!detailsFromCabinet) return
+    let active = true
+    fetchCabinetReceiptItems(detailsFromCabinet)
+      .then(items => { if (active) setReceiptDetails({ locId: detailsFromCabinet, items }) })
+      .catch(() => { if (active) setReceiptDetails(null) })
+    return () => { active = false }
+  }, [detailsFromCabinet])
+  useEffect(() => {
+    let active = true
+    setQrImage('')
+    if (activeEntry?.qrCodeUrl) void QRCode.toDataURL(activeEntry.qrCodeUrl, { width: 240, margin: 1 }).then(value => { if (active) setQrImage(value) }).catch(() => {})
+    return () => { active = false }
   }, [activeEntry])
 
-  const filtered = history.filter(h => {
+  const matching = history.filter(h => {
     if (zoneFilter !== 'Все зоны' && h.zone !== zoneFilter) return false
     if (search) {
       const q = search.toLowerCase()
@@ -81,7 +109,9 @@ export default function OrderHistory({ history = [], role = 'waiter' }: OrderHis
       const matchesDate = h.timestamp.toLowerCase().includes(q)
       const matchesTotal = entryItogo(h).toString().includes(q)
       const matchesStaff = h.createdByName ? h.createdByName.toLowerCase().includes(q) : false
-      if (!matchesName && !matchesDate && !matchesTotal && !matchesStaff) return false
+      const matchesWaiter = h.waiterName?.toLowerCase().includes(q)
+      const matchesNumber = h.receiptSeq != null && String(h.receiptSeq).padStart(3, '0').includes(q)
+      if (!matchesName && !matchesDate && !matchesTotal && !matchesStaff && !matchesWaiter && !matchesNumber && !h.id.includes(q)) return false
     }
     if (dateFrom || dateTo) {
       const parts = h.timestamp.split(' ')[0].split('.')
@@ -102,6 +132,7 @@ export default function OrderHistory({ history = [], role = 'waiter' }: OrderHis
     }
     return true
   })
+  const filtered = matching.filter(entry => statusFilter === 'all' || entry.status === statusFilter)
 
   function clearDateFilter() {
     setDateFrom('')
@@ -110,20 +141,29 @@ export default function OrderHistory({ history = [], role = 'waiter' }: OrderHis
   }
 
   const hasDateFilter = dateFrom || dateTo
+  function choosePeriod(value: string) {
+    setPeriod(value)
+    const today = new Date()
+    const from = new Date(today)
+    if (value === 'week') from.setDate(from.getDate() - 6)
+    if (value === 'month') from.setDate(1)
+    const date = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    setDateFrom(value === 'all' ? '' : date(from)); setDateTo(value === 'all' ? '' : date(today)); setCurrentPage(1)
+  }
 
   const stats = useMemo(() => {
     let sent = 0, paid = 0, cancelled = 0, paidSum = 0
-    for (const h of filtered) {
+    for (const h of matching) {
       if (h.status === 'sent') sent++
       else if (h.status === 'paid') { paid++; paidSum += entryItogo(h) }
       else if (h.status === 'cancelled') cancelled++
     }
-    return { all: filtered.length, sent, paid, cancelled, paidSum }
-  }, [filtered])
+    return { all: matching.length, sent, paid, cancelled, paidSum }
+  }, [matching])
 
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE) || 1
-  const start = (currentPage - 1) * PAGE_SIZE
-  const paginated = filtered.slice(start, start + PAGE_SIZE)
+  const totalPages = Math.ceil(filtered.length / pageSize) || 1
+  const start = (currentPage - 1) * pageSize
+  const paginated = filtered.slice(start, start + pageSize)
 
   useEffect(() => {
     if (currentPage > totalPages) setCurrentPage(1)
@@ -136,378 +176,78 @@ export default function OrderHistory({ history = [], role = 'waiter' }: OrderHis
     return () => { clearTimeout(timer); document.removeEventListener('click', handleClick) }
   }, [showPageMenu])
 
-  const hiddenPages = useMemo(() => {
-    const p: number[] = []
-    for (let i = 6; i < totalPages; i++) p.push(i)
-    return p
-  }, [totalPages])
-
+  const hiddenPages = useMemo(() => Array.from({ length: Math.max(0, totalPages - 6) }, (_, index) => index + 6), [totalPages])
   function getPageNumbers(): (number | 'ellipsis')[] {
-    if (totalPages <= 6) {
-      return Array.from({ length: totalPages }, (_, i) => i + 1)
-    }
-    return [1, 2, 3, 4, 5, 'ellipsis', totalPages]
+    return totalPages <= 6 ? Array.from({ length: totalPages }, (_, index) => index + 1) : [1, 2, 3, 4, 5, 'ellipsis', totalPages]
   }
-
   const exportExcel = useCallback(() => {
-    let table = `<table><thead><tr><th>№</th><th>${tr('Стол', 'Stol', 'Table')}</th><th>${tr('Имя', 'Ism', 'Name')}</th><th>${tr('Сумма', 'Summa', 'Amount')}</th><th>${tr('Статус', 'Holat', 'Status')}</th><th>${tr('Дата и время', 'Sana va vaqt', 'Date and time')}</th></tr></thead><tbody>`
-    filtered.forEach((h, i) => {
-      table += `<tr><td>${i + 1}</td><td>${h.tableName}</td><td>${h.createdByName || '—'}</td><td>${entryItogo(h)}</td><td>${statusConfig[h.status]?.label || h.status}</td><td>${h.timestamp}</td></tr>`
-    })
-    table += '</tbody></table>'
-    const html = `<html><meta charset="utf-8"><body>${table}</body></html>`
-    const blob = new Blob([`\uFEFF${html}`], { type: 'application/vnd.ms-excel' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url; a.download = `${tr('Istoriya', 'Tarix', 'History')}_${new Date().toISOString().slice(0, 10)}.xls`; a.click()
-    URL.revokeObjectURL(url)
+    const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
+    const headers = ['№', tr('Стол', 'Stol', 'Table'), tr('Имя', 'Ism', 'Name'), tr('Сумма', 'Summa', 'Amount'), tr('Статус', 'Holat', 'Status'), tr('Дата и время', 'Sana va vaqt', 'Date and time')]
+    const body = filtered.map((entry, index) => `<tr>${[entry.receiptSeq || index + 1, entry.tableName, entry.createdByName, entryItogo(entry), statusConfig[entry.status].label, entry.timestamp].map(value => `<td>${escape(value)}</td>`).join('')}</tr>`).join('')
+    const url = URL.createObjectURL(new Blob(['\uFEFF<html><meta charset="utf-8"><table><tr>' + headers.map(value => `<th>${escape(value)}</th>`).join('') + '</tr>' + body + '</table></html>'], { type: 'application/vnd.ms-excel' }))
+    const link = document.createElement('a'); link.href = url; link.download = `History_${todayISO()}.xls`; link.click(); URL.revokeObjectURL(url)
   }, [filtered, statusConfig])
-
-  const entryOrderNum = (e: HistoryEntry) => e.receiptSeq || history.indexOf(e) + 1
-
+  const entryOrderNum = (entry: HistoryEntry) => entry.receiptSeq || Math.max(1, history.findIndex(row => row.id === entry.id) + 1)
   async function handlePrintEntry(entry: HistoryEntry) {
-    const printer = entry.status === 'paid'
-      ? await resolveLogicalPrinter('receipt')
-      : await getAvansPrinter()
-    if (!printer) {
-      showToastMsg(tr('Подключите принтер в настройках', 'Sozlamalarda printerni ulang', 'Connect a printer in Settings'))
-      return
-    }
-    setPrintingEntry(entry)
+    try {
+      const printer = entry.status === 'paid' ? await resolveLogicalPrinter('receipt') : await getAvansPrinter(entry.createdByRole)
+      if (!printer) { showToastMsg(t('Подключите принтер в настройках', 'Sozlamalarda printerni ulang', 'Connect a printer in Settings')); return }
+      setPrintingEntry(historyReceiptWithItems(entry, detailItems))
+    } catch (error) { showToastMsg(error instanceof Error ? error.message : String(error)) }
   }
-
   async function printEntryTask(entry: HistoryEntry) {
-    const orderNum = entryOrderNum(entry)
-    if (entry.status === 'paid') {
-      await printFiscalCopy(entry, orderNum)
-    } else {
-      await printAvansCopy(entry, orderNum)
-    }
+    if (entry.status === 'paid') await printFiscalCopy(entry, entryOrderNum(entry))
+    else await printAvansCopy(entry, entryOrderNum(entry))
   }
-
-  return (
-    <div className="screen history-screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('История заказов', 'Buyurtmalar tarixi', 'Order history')}</h1>
+  const money = (value: number) => `${value.toLocaleString()} ${t('сум', 'so‘m', 'sum')}`
+  const badge = (entry: HistoryEntry) => <span className={`pos-h-status ${entry.status}`}><PosIcon name={entry.status === 'paid' ? 'ready' : entry.status === 'cancelled' ? 'cancelled' : 'sent'} />{statusConfig[entry.status].label}</span>
+  const dateLabel = !hasDateFilter ? t('Все даты', 'Barcha sanalar', 'All dates') : dateFrom && dateFrom === dateTo ? dateFrom.split('-').reverse().join('.') : `${dateFrom.split('-').reverse().join('.') || '…'} — ${dateTo.split('-').reverse().join('.') || '…'}`
+  const detail = activeEntry ? historyReceiptWithItems(activeEntry, detailItems) : undefined
+  const detailRows = detail?.items || []
+  return <div className="history-screen pos-history-screen">
+    <div className="pos-h-toolbar">
+      <label className="pos-h-search"><PosIcon name="search" /><input type="search" aria-label={t('Поиск в истории', 'Tarixdan qidirish', 'Search history')} placeholder={t('Найти номер заказа или стол...', 'Buyurtma raqami yoki stolni qidirish...', 'Search order number or table...')} value={search} onChange={event => { setSearch(event.target.value); setCurrentPage(1) }} /></label>
+      <div className="pos-h-periods">{[['day', t('День', 'Kunlik', 'Daily')], ['week', t('Неделя', 'Haftalik', 'Weekly')], ['month', t('Месяц', 'Oylik', 'Monthly')]].map(([key, label]) => <button key={key} className={period === key ? 'active' : ''} onClick={() => choosePeriod(key)}>{label}</button>)}</div>
+      <div className="pos-h-date-wrap"><div className="pos-h-date-actions"><button className="pos-h-date" aria-expanded={showDatePicker} onClick={() => setShowDatePicker(!showDatePicker)}><PosIcon name="calendar" /><span>{dateLabel}</span><PosIcon name="down" /></button>
+        {role === 'cashier' && <button className="pos-h-date pos-h-sync" aria-label={t('Синхронизировать чеки', 'Cheklarni sinxronlash', 'Sync receipts')} title={t('Синхронизировать чеки', 'Cheklarni sinxronlash', 'Sync receipts')} disabled={syncing} onClick={() => void refresh()}><AdminGlyph name="sync" /></button>}
       </div>
-
-      <div className="history-toolbar">
-        <div className="history-toolbar-left">
-          <div className="history-date-wrap">
-            <div className="history-date-picker" onClick={() => setShowDatePicker(!showDatePicker)}>
-              <span className="history-date-label">
-                {hasDateFilter ? `${dateFrom || '...'} — ${dateTo || '...'}` : t('Дата', 'Sana', 'Date')}
-              </span>
-              <span className="history-date-icon"><CalendarIcon /></span>
-            </div>
-            {showDatePicker && (
-              <div className="history-date-range">
-                <div className="hdr-row">
-                  <label>{t('с', 'dan', 'from')}</label>
-                  <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} />
-                </div>
-                <div className="hdr-row">
-                  <label>{t('до', 'gacha', 'to')}</label>
-                  <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} />
-                </div>
-                <button className="hdr-clear" onClick={clearDateFilter}>{t('Сбросить', 'Qaytarish', 'Reset')}</button>
-              </div>
-            )}
-          </div>
-          <div className="toolbar-divider" />
-          <select className="toolbar-select" value={zoneFilter} onChange={e => setZoneFilter(e.target.value)}>
-            {ZONES.map(z => <option key={z} value={z}>{z === 'Все зоны' ? t('Все зоны', 'Barcha zonalar', 'All zones') : z}</option>)}
-          </select>
-          <button className="hist-export-btn" onClick={exportExcel} title={t('Скачать', 'Yuklab olish', 'Download')}>
-            <img src={sheetIcon} alt="" />
-            {t('Скачать', 'Yuklab olish', 'Download')}
-          </button>
-        </div>
-        <div className="toolbar-search">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            type="text"
-            placeholder={t('Поиск по столу, дате, сумме или имени...', 'Stol, sana, summa yoki ism bo\'yicha qidirish...', 'Search by table, date, amount or name...')}
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-          />
-        </div>
+        {showDatePicker && <div className="pos-h-calendar">
+          <label>{t('С', 'Dan', 'From')}<input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); setPeriod('custom'); setCurrentPage(1) }} /></label><label>{t('По', 'Gacha', 'To')}<input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); setPeriod('custom'); setCurrentPage(1) }} /></label>
+          <label>{t('Зона', 'Zona', 'Zone')}<select value={zoneFilter} onChange={event => { setZoneFilter(event.target.value); setCurrentPage(1) }}>{ZONES.map(value => <option key={value} value={value}>{value === 'Все зоны' ? t('Все зоны', 'Barcha zonalar', 'All zones') : zoneLabel(value, t)}</option>)}</select></label>
+          <button onClick={() => { clearDateFilter(); setPeriod('all'); setCurrentPage(1) }}>{t('Все даты', 'Barcha sanalar', 'All dates')}</button><button onClick={exportExcel}>{t('Скачать таблицу', 'Jadvalni yuklab olish', 'Export table')}</button>
+        </div>}
       </div>
-
-      <div className="orders-stats history-stats">
-        <div className="orders-stat">
-          <img src={totalOrdersIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />
-          <span className="orders-stat-text">
-            <span className="orders-stat-label">{t('Общие заказы', 'Jami buyurtmalar', 'Total orders')}</span>
-            <span className="orders-stat-value">{stats.all}</span>
-          </span>
-        </div>
-        <div className="orders-stat">
-          <img src={sentIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />
-          <span className="orders-stat-text">
-            <span className="orders-stat-label">{t('Отправлено', 'Yuborilgan', 'Sent')}</span>
-            <span className="orders-stat-value">{stats.sent}</span>
-          </span>
-        </div>
-        <div className="orders-stat">
-          <img src={paidIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />
-          <span className="orders-stat-text">
-            <span className="orders-stat-label">{t('Оплачено', 'To\'langan', 'Paid')}</span>
-            <span className="orders-stat-value">{stats.paid}</span>
-          </span>
-        </div>
-        <div className="orders-stat">
-          <img src={cancelledIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />
-          <span className="orders-stat-text">
-            <span className="orders-stat-label">{t('Отменено', 'Bekor qilingan', 'Cancelled')}</span>
-            <span className="orders-stat-value">{stats.cancelled}</span>
-          </span>
-        </div>
-        <div className="orders-stat">
-          <img src={totalAmountIcon} alt="" style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0 }} />
-          <span className="orders-stat-text">
-            <span className="orders-stat-label">{t('Общая сумма', 'Umumiy summa', 'Total amount')}</span>
-            <span className="orders-stat-value">{stats.paidSum.toLocaleString()}</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="orders-layout history-layout">
-        <div className="history-layout-content">
-          <div className="history-table-wrap">
-            <table className="history-table">
-              <thead>
-                <tr>
-                  <th>№</th>
-                  <th>{t('Стол', 'Stol', 'Table')}</th>
-                  <th>{t('Имя', 'Ism', 'Name')}</th>
-                  <th>{t('Роль', 'Rol', 'Role')}</th>
-                  <th>{t('Сумма', 'Summa', 'Amount')}</th>
-                  <th>{t('Статус', 'Holat', 'Status')}</th>
-                  <th>{t('Дата и время', 'Sana va vaqt', 'Date and time')}</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {paginated.map((row, idx) => {
-                  const config = statusConfig[row.status]
-                  return (
-                    <tr key={row.id}>
-                      <td className="history-table-cell">#{(currentPage - 1) * PAGE_SIZE + idx + 1}</td>
-                      <td>{row.tableName}</td>
-                      <td>{row.createdByName || '—'}</td>
-                      <td>{row.createdByRole ? ROLE_LABELS[row.createdByRole] || row.createdByRole : '—'}</td>
-                      <td className="history-total-cell">{entryItogo(row).toLocaleString()} {t('сум', 'so\'m', 'sum')}</td>
-                      <td>
-                        <span className={`history-status-badge ${config.className}`}>
-                          {config.label}
-                        </span>
-                      </td>
-                      <td>{row.timestamp}</td>
-                      <td>
-                        <button className="history-view-btn" onClick={() => setActiveEntry(row)}>{t('Посмотреть', 'Ko\'rish', 'View')}</button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-            {paginated.length === 0 && <div className="history-empty">{t('Ничего не найдено', 'Hech narsa topilmadi', 'Nothing found')}</div>}
-          </div>
-
-          <div className="history-pagination">
-            <span className="history-pagination-info">
-              {start + 1}-{Math.min(currentPage * PAGE_SIZE, filtered.length)} {t('из', 'dan', 'of')} {filtered.length}
-            </span>
-            <div className="history-pagination-btns">
-              <button className="page-btn" disabled={currentPage === 1} onClick={() => setCurrentPage(p => p - 1)}>‹</button>
-              {getPageNumbers().map((p, i) =>
-                p === 'ellipsis' ? (
-                  <div key={'e' + i} className="page-ellipsis-wrap">
-                    <button className="page-btn page-btn-ellipsis" onClick={() => setShowPageMenu(o => !o)}>…</button>
-                    {showPageMenu && (
-                      <div className="page-menu">
-                        {hiddenPages.map(hp => (
-                          <button key={hp} className={`page-menu-item${hp === currentPage ? ' active' : ''}`} onClick={() => { setCurrentPage(hp); setShowPageMenu(false) }}>{hp}</button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <button key={p} className={`page-btn${p === currentPage ? ' active' : ''}`} onClick={() => setCurrentPage(p)}>{p}</button>
-                )
-              )}
-              <button className="page-btn" disabled={currentPage === totalPages} onClick={() => setCurrentPage(p => p + 1)}>›</button>
-            </div>
-            <div className="history-pagination-mobile">
-              <button className="page-btn" aria-label={t('Предыдущая страница', 'Oldingi sahifa', 'Previous page')} disabled={currentPage === 1} onClick={() => setCurrentPage(p => p - 1)}>‹</button>
-              <span>{currentPage} / {totalPages}</span>
-              <button className="page-btn" aria-label={t('Следующая страница', 'Keyingi sahifa', 'Next page')} disabled={currentPage === totalPages} onClick={() => setCurrentPage(p => p + 1)}>›</button>
-            </div>
-          </div>
-        </div>
-
-        {activeEntry && (
-          <div className="orders-panel history-panel">
-            <div className="orders-panel-header">
-              <span className="orders-panel-title">
-                <TableIcon />
-                {activeEntry.tableName} | <span className={`history-status-badge ${statusConfig[activeEntry.status].className}`}>{statusConfig[activeEntry.status].label}</span>
-              </span>
-              <button className="orders-panel-close" onClick={() => setActiveEntry(null)}>✕</button>
-            </div>
-
-            <div className="history-panel-body">
-              <div className="hp-section">
-                <div className="hp-section-title">{t('Информация о заказе', 'Buyurtma haqida ma\'lumot', 'Order information')}</div>
-                <div className="hp-row"><span className="hp-label">{t('Стол:', 'Stol:', 'Table:')}</span><span className="hp-value">{activeEntry.tableName}</span></div>
-                <div className="hp-row"><span className="hp-label">{t('Гости:', 'Mehmonlar:', 'Guests:')}</span><span className="hp-value">{activeEntry.guestCount ?? '—'}</span></div>
-                <div className="hp-row"><span className="hp-label">{t('Официант:', 'Ofitsiant:', 'Waiter:')}</span><span className="hp-value">{activeEntry.createdByName || '—'}</span></div>
-                <div className="hp-row"><span className="hp-label">{t('Роль:', 'Rol:', 'Role:')}</span><span className="hp-value">{activeEntry.createdByRole ? ROLE_LABELS[activeEntry.createdByRole] || activeEntry.createdByRole : '—'}</span></div>
-                <div className="hp-row"><span className="hp-label">{t('Время:', 'Vaqt:', 'Time:')}</span><span className="hp-value">{activeEntry.timestamp}</span></div>
-                {activeEntry.shiftNumber && <div className="hp-row"><span className="hp-label">{t('Смена:', 'Smena:', 'Shift:')}</span><span className="hp-value">{activeEntry.shiftNumber}</span></div>}
-              </div>
-
-              <div className="hp-section">
-                <div className="hp-section-title">{t('Список блюд', 'Taomlar ro\'yxati', 'Dish list')}</div>
-                <div className="orders-panel-item-head">
-                  <span>{t('Блюдо', 'Taom', 'Dish')}</span>
-                  <span>{t('Кол-во', 'Soni', 'Qty')}</span>
-                  <span>{t('Цена', 'Narx', 'Price')}</span>
-                  <span>{t('Итого', 'Jami', 'Total')}</span>
-                </div>
-                {detailItems && detailItems.length > 0 ? detailItems.map(item => (
-                  <div key={item.id} className="orders-panel-item-row">
-                    <span className="orders-panel-item-name">
-                      <span className="orders-panel-item-photo">
-                        <FoodIcon name={item.productName} />
-                      </span>
-                      <span>{item.productName}</span>
-                    </span>
-                    <span>× {item.saleCount}</span>
-                    <span>{item.salePrice.toLocaleString()}</span>
-                    <span className="orders-panel-item-total">{item.totalPrice.toLocaleString()}</span>
-                  </div>
-                )) : (activeEntry.items || []).map(item => (
-                  <div key={item.id} className="orders-panel-item-row">
-                    <span className="orders-panel-item-name">
-                      <span className="orders-panel-item-photo">
-                        {getPhoto(item.name) ? (
-                          <img src={getPhoto(item.name)} alt={item.name} className="orders-panel-photo-img" />
-                        ) : (
-                          <FoodIcon name={item.name} />
-                        )}
-                      </span>
-                      <span className="orders-panel-item-text">
-                        <span>{item.name}</span>
-                        {item.markCodes && item.markCodes.length > 0 && (
-                          <span className="orders-panel-item-marks">
-                            {item.markCodes.map((c, ci) => <span key={ci} className="orders-panel-item-mark">{c}</span>)}
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                    <span>× {item.quantity}</span>
-                    <span>{item.unitPrice.toLocaleString()}</span>
-                    <span className="orders-panel-item-total">{item.total.toLocaleString()}</span>
-                  </div>
-                ))}
-                {(!detailItems || detailItems.length === 0) && (activeEntry.items || []).length === 0 && (
-                  <div className="history-empty">{t('Блюда не сохранены', 'Taomlar saqlanmagan', 'Dishes not saved')}</div>
-                )}
-              </div>
-
-              <div className="hp-section">
-                <div className="hp-section-title">{t('Суммы', 'Summalar', 'Totals')}</div>
-                <div className="hp-row"><span className="hp-label">{t('Общая сумма', 'Umumiy summa', 'Total amount')}</span><span className="hp-value">{activeEntry.total.toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
-                {activeEntry.servicePercent ? (
-                  <div className="hp-row"><span className="hp-label">{t(`Сервис (${activeEntry.servicePercent}%):`, `Xizmat (${activeEntry.servicePercent}%):`, `Service (${activeEntry.servicePercent}%):`)}</span><span className="hp-value">{Math.round(activeEntry.total * activeEntry.servicePercent / 100).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
-                ) : null}
-                {activeEntry.discountPercent || activeEntry.discountAmount ? (
-                  <div className="hp-row"><span className="hp-label">{t('Скидка:', 'Chegirma:', 'Discount:')}</span><span className="hp-value">
-                    {activeEntry.discountType === 'percent' ? `${activeEntry.discountPercent}%` : `${activeEntry.discountAmount?.toLocaleString()} ${t('сум', 'so\'m', 'sum')}`}
-                  </span></div>
-                ) : null}
-                <div className="hp-row"><span className="hp-label">QQS:</span><span className="hp-value">{entryQqs(activeEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span></div>
-                <div className="orders-panel-total hp-total">
-                  <span className="orders-panel-total-label">{t('ИТОГО:', 'JAMI:', 'TOTAL:')}</span>
-                  <span className="orders-panel-total-value">{entryItogo(activeEntry).toLocaleString()} {t('сум', 'so\'m', 'sum')}</span>
-                </div>
-              </div>
-
-              {activeEntry.status === 'paid' ? (
-                <div className="hp-section">
-                  <div className="hp-section-title">{t('Информация о платеже', 'To\'lov haqida ma\'lumot', 'Payment information')}</div>
-                  <div className="hp-row">
-                    <span className="hp-label">{t('Метод оплаты:', 'To\'lov usuli:', 'Payment method:')}</span>
-                    <span className="hp-value">
-                      {activeEntry.paymentMethod === 'cash' ? t('Наличной', 'Naqd', 'Cash')
-                        : activeEntry.paymentMethod === 'card' ? t('Карта', 'Karta', 'Card')
-                        : activeEntry.paymentMethod === 'click' || activeEntry.paymentMethod === 'uzqr' ? 'UzQR'
-                        : activeEntry.paymentMethod === 'split' ? t('Разделение', 'Bo\'lish', 'Split')
-                        : t('—', '—', '—')}
-                    </span>
-                  </div>
-                  <div className="hp-row"><span className="hp-label">Terminal ID:</span><span className="hp-value">{activeEntry.terminalId || '—'}</span></div>
-                  <div className="hp-row"><span className="hp-label">{t('Фискальный признак:', 'Fiskal belgi:', 'Fiscal code:')}</span><span className="hp-value">{activeEntry.fiscalSign || '—'}</span></div>
-                  <div className="hp-row">
-                    <span className="hp-label">{t('Статус ОФД:', 'OFD holati:', 'OFD status:')}</span>
-                    <span className="hp-value">
-                      <span className={`ofd-badge ${activeEntry.ofdStatus === 'synced' ? 'ofd-synced' : 'ofd-pending'}`}>
-                        {activeEntry.ofdStatus === 'synced' ? t('Отправлен', 'Yuborilgan', 'Sent') : t('Ожидает', 'Kutilmoqda', 'Pending')}
-                      </span>
-                    </span>
-                  </div>
-                  {activeEntry.qrCodeUrl && (
-                    <div className="hp-qr">
-                      <img src={`https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(activeEntry.qrCodeUrl)}`} alt="QR" style={{ width: 100, height: 100 }} />
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="hp-section">
-                  <div className="hp-section-title">{t('Статус', 'Holat', 'Status')}</div>
-                  <div className="hp-status-line">
-                    <span className={`history-status-badge ${statusConfig[activeEntry.status].className}`}>{statusConfig[activeEntry.status].label}</span>
-                    <span className="hp-status-note">
-                      {activeEntry.status === 'sent'
-                        ? t('Чек отправлен на кассу, ожидает оплаты', 'Chek kassaga yuborildi, to\'lov kutilmoqda', 'Receipt sent to cash register, awaiting payment')
-                        : t('Заказ отменен', 'Buyurtma bekor qilindi', 'Order cancelled')}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="orders-stage-btns">
-              <button className="kitchen-action-btn primary" onClick={() => handlePrintEntry(activeEntry)}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9" /><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><rect x="6" y="14" width="12" height="8" /></svg>
-                {t('Распечатать', 'Chop etish', 'Print')}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {printingEntry && (
-        <PrintLoadingModal
-          onCancel={() => setPrintingEntry(null)}
-          task={() => printEntryTask(printingEntry)}
-          onComplete={() => {
-            const wasPaid = printingEntry.status === 'paid'
-            setPrintingEntry(null)
-            showToastMsg(wasPaid ? tr('Фискальный чек распечатан', 'Fiskal chek chop etildi', 'Fiscal receipt printed') : tr('Чек распечатан', 'Chek chop etildi', 'Receipt printed'))
-          }}
-        />
-      )}
-
-      {toast && (
-        <div className="toast-overlay">
-          <div className="toast-msg">{toast}</div>
-        </div>
-      )}
     </div>
-  )
+    <div className="pos-h-stats">{[['all', stats.all, t('Всего заказов', 'Jami buyurtmalar', 'Total orders')], ['paid', stats.paid, t('Оплаченные заказы', 'To‘langan buyurtmalar', 'Paid orders')], ['cancelled', stats.cancelled, t('Отменённые заказы', 'Bekor qilingan buyurtmalar', 'Cancelled orders')]].map(([key, count, label]) => <div className="pos-h-stat" key={key}><img src={`/pos-design/history-${key}.png`} alt="" /><div><strong>{count}</strong><span>{label}</span></div></div>)}</div>
+    <div className="pos-h-layout">
+      <section className="pos-h-list">
+        <div className="pos-h-heading"><div><h2>{t('История заказов', 'Buyurtmalar tarixi', 'Order history')}</h2><p>{filtered.length} {t('заказов', 'ta buyurtma', 'orders')}</p></div><div className="pos-h-tabs">{[['all', t('Все', 'Barchasi', 'All')], ['paid', t('Оплачено', 'To‘langan', 'Paid')], ['cancelled', t('Отменено', 'Bekor qilingan', 'Cancelled')]].map(([key, label]) => <button key={key} className={statusFilter === key ? 'active' : ''} onClick={() => { setStatusFilter(key); setCurrentPage(1) }}>{label}</button>)}</div></div>
+        <div className="pos-h-table-wrap" ref={tableWrap}><table className="pos-h-table"><thead><tr><th>{t('Заказ / Время', 'Buyurtma / Vaqt', 'Order / Time')}</th><th>{t('Стол', 'Stol', 'Table')}</th><th>{t('Сумма', 'Summa', 'Amount')}</th><th>{t('Статус', 'Holati', 'Status')}</th><th /></tr></thead><tbody>
+          {paginated.map(entry => <tr key={entry.id} className={entry.id === activeId ? 'selected' : ''} onClick={() => setActiveId(entry.id)}><td><strong>#{String(entry.receiptSeq || entry.id.match(/(\d+)$/)?.[1] || entryOrderNum(entry)).padStart(3, '0')}</strong><small>{entry.timestamp.replace(' ', ' | ')}</small></td><td>{tableLabel(entry.tableName, t)}</td><td><b>{money(entryItogo(entry))}</b></td><td>{badge(entry)}</td><td><button className="history-view-btn pos-h-view" aria-label={t('Открыть заказ', 'Buyurtmani ochish', 'Open order')} onClick={() => setActiveId(entry.id)}><PosIcon name="right" /></button></td></tr>)}
+        </tbody></table>{!paginated.length && <p className="pos-h-nothing">{t('Ничего не найдено', 'Hech narsa topilmadi', 'Nothing found')}</p>}</div>
+        <footer className="pos-h-pagination"><span>{filtered.length ? start + 1 : 0} {t('—', 'dan', '–')} {Math.min(start + pageSize, filtered.length)} {t('из', 'gacha ko‘rilmoqda. Jami', 'of')} {filtered.length}{t('', ' ta', '')}</span><nav aria-label={t('Страницы истории', 'Tarix sahifalari', 'History pages')}>
+          <button disabled={currentPage === 1} onClick={() => setCurrentPage(currentPage - 1)} aria-label={t('Назад', 'Orqaga', 'Previous')}><PosIcon className="pos-h-prev" name="right" /></button>
+          {getPageNumbers().map((page, index) => page === 'ellipsis' ? <div className="pos-h-page-menu" key={'e'+index}><button onClick={() => setShowPageMenu(!showPageMenu)}>…</button>{showPageMenu && <div>{hiddenPages.map(value => <button key={value} onClick={() => setCurrentPage(value)}>{value}</button>)}</div>}</div> : <button className={page === currentPage ? 'active' : ''} key={page} onClick={() => setCurrentPage(page)}>{page}</button>)}
+          <button disabled={currentPage === totalPages} onClick={() => setCurrentPage(currentPage + 1)} aria-label={t('Вперёд', 'Keyingi', 'Next')}><PosIcon name="right" /></button>
+        </nav></footer>
+      </section>
+      <aside className={`pos-h-detail${activeEntry ? ' history-panel' : ' pos-history-empty'}`}>
+        <h2>{t('Детали заказа', 'Buyurtma tafsilotlari', 'Order details')}{activeEntry && <button className="pos-h-close" onClick={() => setActiveId(null)} aria-label={t('Закрыть', 'Yopish', 'Close')}><PosIcon name="remove" /></button>}</h2>
+        {!activeEntry ? <div className="pos-h-empty"><img src="/pos-design/history-empty.png" alt="" /><strong>{t('Заказ не выбран', 'Buyurtma tanlanmagan', 'No order selected')}</strong><p>{t('Выберите заказ в списке слева, чтобы увидеть подробности.', 'Tafsilotlarni ko‘rish uchun chapdagi ro‘yxatdan buyurtmani tanlang.', 'Select an order from the list on the left to view details.')}</p></div> : <>
+          <div className="pos-h-detail-body">
+            <div className="pos-h-order-number"><strong>{t('Заказ', 'Buyurtma', 'Order')}: №{String(entryOrderNum(activeEntry)).padStart(3, '0')}</strong><span>{activeEntry.timestamp}</span></div><div className="pos-h-order-meta"><span>{tableLabel(activeEntry.tableName, t)} · {activeEntry.guestCount || 1} {t('гостей', 'mehmon', 'guests')}</span>{badge(activeEntry)}</div>
+            <div className="pos-h-people"><span>{t('Кассир', 'Kassir', 'Cashier')}: <b>{activeEntry.createdByName || '—'}</b></span>{activeEntry.waiterName && <span>{t('Официант', 'Ofitsiant', 'Waiter')}: <b>{activeEntry.waiterName}</b></span>}</div>
+            <table className="pos-h-dishes"><thead><tr><th>{t('Блюдо', 'Taom nomi', 'Dish')}</th><th>{t('Кол-во', 'Soni', 'Qty')}</th><th>{t('Цена', 'Narxi', 'Price')}</th><th>{t('Итого', 'Jami', 'Total')}</th></tr></thead><tbody>{detailRows.map(item => <tr key={item.id}><td>{item.name}</td><td>{item.quantity}</td><td>{item.unitPrice.toLocaleString()}</td><td>{item.total.toLocaleString()}</td></tr>)}</tbody></table>
+            <div className="pos-h-totals"><div><span>{t('Сумма блюд', 'Taomlar summasi', 'Dishes subtotal')}</span><b>{money(activeEntry.total)}</b></div><div><span>{t('Сервис', 'Xizmat haqi', 'Service')} ({activeEntry.servicePercent || 0}%)</span><b>{money(entryService(activeEntry))}</b></div>{entryDiscount(activeEntry) > 0 && <div><span>{t('Скидка', 'Chegirma', 'Discount')}</span><b>{money(entryDiscount(activeEntry))}</b></div>}<div><span>QQS</span><b>{money(entryQqs(detail || activeEntry))}</b></div><div className="pos-h-total"><strong>{t('Итого', 'Jami', 'Total')}</strong><strong>{money(entryItogo(activeEntry))}</strong></div></div>
+            <details className="pos-h-fiscal-details"><summary>{t('Данные платежа и смены', 'To‘lov va smena ma’lumotlari', 'Payment and shift details')}</summary><dl>
+              <div><dt>{t('Смена', 'Smena', 'Shift')}</dt><dd>{activeEntry.shiftNumber || '—'}</dd></div><div><dt>{t('Роль', 'Rol', 'Role')}</dt><dd>{ROLE_LABELS[activeEntry.createdByRole || ''] || '—'}</dd></div><div><dt>{t('Оплата', 'To‘lov', 'Payment')}</dt><dd>{activeEntry.paymentMethod || '—'}</dd></div><div><dt>Terminal ID</dt><dd>{activeEntry.terminalId || '—'}</dd></div><div><dt>{t('Фискальный признак', 'Fiskal belgi', 'Fiscal sign')}</dt><dd>{activeEntry.fiscalSign || '—'}</dd></div><div><dt>OFD</dt><dd>{activeEntry.ofdStatus || '—'}</dd></div>{activeEntry.qrCodeUrl && <div><dt>QR</dt><dd><a href={activeEntry.qrCodeUrl} target="_blank" rel="noreferrer">{t('Проверить чек', 'Chekni tekshirish', 'Verify receipt')}</a></dd></div>}
+            </dl>{qrImage && <img className="pos-h-qr" src={qrImage} alt="QR" />}{detailRows.some(item => item.markCodes?.length) && <div className="pos-h-mark-codes">{detailRows.filter(item => item.markCodes?.length).map(item => <div key={item.id}><strong>{item.name}</strong>{item.markCodes?.map((code, index) => <code key={index}>{code}</code>)}</div>)}</div>}</details>
+          </div>
+          <button className="pos-h-print pos-primary-btn" onClick={() => void handlePrintEntry(activeEntry)}><PosIcon name="printer" />{t('Распечатать чек снова', 'Chekni qayta chiqarish', 'Reprint receipt')}</button>
+        </>}
+      </aside>
+    </div>
+    {printingEntry && <PrintLoadingModal stayOnError onCancel={() => setPrintingEntry(null)} task={() => printEntryTask(printingEntry)} onComplete={() => { setPrintingEntry(null); showToastMsg(t('Чек распечатан', 'Chek chop etildi', 'Receipt printed'), 'success') }} />}
+    {toast && <PosToast message={toast} tone={toastTone} />}
+  </div>
 }

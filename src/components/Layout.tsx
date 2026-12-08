@@ -1,41 +1,36 @@
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isNativeMobile } from '../services/capacitor'
 import { mobileConnection } from '../services/mobileConnection'
 import { getMobileSyncState, subscribeMobileSync } from '../services/dataStore'
 import type { Screen } from '../data/types'
 import { UpdateButton, DesktopAutoUpdate } from '../updater'
 import { MobileUpdateButton, MobileUpdateModals, useMobileUpdate } from '../mobileUpdater'
-import exitIcon from '../assets/icons/exit.png'
 import { useT } from '../i18n'
 import { useNetworkStore } from '../services/networkSocket'
 import chairIcon from '../assets/icons/chair.png'
-import fileIcon from '../assets/icons/file.png'
-import shiftIcon from '../assets/icons/shift.png'
 import cutleryIcon from '../assets/icons/cutlery.png'
-import clipboardIcon from '../assets/icons/clipboard.png'
-import usbIcon from '../assets/icons/usb.png'
-import dashboardIcon from '../assets/icons/dashboard.png'
-import billIcon from '../assets/icons/bill.png'
-import userIcon from '../assets/icons/user.png'
-import locationIcon from '../assets/icons/location.png'
-import featuresIcon from '../assets/icons/features.png'
-import naturalIcon from '../assets/icons/natural.png'
-import settingsIcon from '../assets/icons/settings.png'
-import supportIcon from '../assets/icons/support.png'
-import xisobotIcon from '../assets/icons/xisobot.png'
-import salaryIcon from '../assets/icons/salary.png'
+import PosNavIcon from './PosNavIcon'
+import PosHeader from './PosHeader'
+import { AdminGlyph, AdminIcon } from './AdminUi'
+import TouchKeyboard from './TouchKeyboard'
 
 interface LayoutProps {
   currentScreen: Screen
   onNavigate: (screen: Screen) => void
   staffName: string
   onLogout: () => void
+  onProfile?: () => void
+  profileOpen?: boolean
+  renderAdminProfile?: (updateAction: ReactNode) => ReactNode
   role: string
   children: ReactNode
 }
 
-export default function Layout({ currentScreen, onNavigate, staffName, onLogout: _onLogout, role, children }: LayoutProps) {
+export default function Layout({ currentScreen, onNavigate, staffName, onLogout, onProfile, profileOpen = false, renderAdminProfile, role, children }: LayoutProps) {
   const t = useT()
+  const admin = role === 'admin'
+  const kitchen = role === 'kitchen'
+  const [expanded, setExpanded] = useState(false)
   const net = useNetworkStore()
   const sync = useSyncExternalStore(subscribeMobileSync, getMobileSyncState)
   const mobile = isNativeMobile()
@@ -52,105 +47,85 @@ export default function Layout({ currentScreen, onNavigate, staffName, onLogout:
   const LABEL: Record<string, string> = {
     tables: t('Столы', 'Stollar', 'Tables'),
     menu: t('Меню', 'Menyu', 'Menu'),
-    orders: t('Заказы', 'Buyurtmalar', 'Orders'),
     history: t('История', 'Tarix', 'History'),
     fiscal_module: t('ФМ', 'FM', 'FM'),
-    admin_dashboard: t('Панель', 'Panel', 'Dashboard'),
+    z_reports: t('Z-отчёт', 'Z-hisobot', 'Z report'),
+    kitchen_display: t('Кухня', 'Oshxona', 'Kitchen'),
+    admin_dashboard: t('Главная', 'Bosh sahifa', 'Dashboard'),
     admin_tables: t('Столы', 'Stollar', 'Tables'),
     admin_menu: t('Меню', 'Menyu', 'Menu'),
-    admin_stock: t('Товары', 'Mahsulotlar', 'Products'),
     admin_ingredients: t('Ингредиенты', 'Ingredientlar', 'Ingredients'),
-    admin_history: t('Отчеты', 'Hisobotlar', 'Reports'),
-    admin_reports: t('Чеки', 'Cheklar', 'Receipts'),
+    admin_history: t('История', 'Tarix', 'History'),
     admin_shift: t('Смена', 'Smena', 'Shift'),
     admin_roles: t('Роли', 'Rollar', 'Roles'),
     admin_branches: t('Филиалы', 'Filiallar', 'Branches'),
     admin_settings: t('Настройки', 'Sozlamalar', 'Settings'),
     admin_support: t('Помощь', 'Yordam', 'Help'),
-    admin_usage: t('Расходы', 'Xisobot', 'Usage'),
+    admin_modifiers: t('Модификаторы', 'Modifikatorlar', 'Modifiers'),
+    admin_usage: t('Расходы', 'Xarajatlar', 'Expenses'),
     admin_salary: t('Зарплаты', 'Maoshlar', 'Salaries'),
   }
 
   const WAITER_NAV_ITEMS: { screen: Screen; icon: ReactNode; label: string }[] = [
     { screen: 'tables', icon: <img src={chairIcon} alt="" className="sidebar-nav-img" />, label: LABEL.tables },
     { screen: 'menu', icon: <img src={cutleryIcon} alt="" className="sidebar-nav-img" />, label: LABEL.menu },
-    { screen: 'orders', icon: <img src={fileIcon} alt="" className="sidebar-nav-img" />, label: LABEL.orders },
-    { screen: 'history', icon: <img src={clipboardIcon} alt="" className="sidebar-nav-img" />, label: LABEL.history },
+    { screen: 'history', icon: <span className="pos-history-icon"><img src="/pos-design/nav-history.png" alt="" /></span>, label: LABEL.history },
   ]
 
   const CASHIER_NAV_ITEMS: { screen: Screen; icon: ReactNode; label: string }[] = [
     { screen: 'tables', icon: <img src={chairIcon} alt="" className="sidebar-nav-img" />, label: LABEL.tables },
     { screen: 'menu', icon: <img src={cutleryIcon} alt="" className="sidebar-nav-img" />, label: LABEL.menu },
-    { screen: 'orders', icon: <img src={fileIcon} alt="" className="sidebar-nav-img" />, label: LABEL.orders },
-    { screen: 'history', icon: <img src={clipboardIcon} alt="" className="sidebar-nav-img" />, label: LABEL.history },
-    ...(!mobile ? [{ screen: 'fiscal_module' as Screen, icon: <img src={usbIcon} alt="" className="sidebar-nav-img usb-nav-img" />, label: LABEL.fiscal_module }] : []),
+    { screen: 'history', icon: <span className="pos-history-icon"><img src="/pos-design/nav-history.png" alt="" /></span>, label: LABEL.history },
+    ...(!mobile ? [
+      { screen: 'fiscal_module' as const, icon: <PosNavIcon name="fiscal" />, label: LABEL.fiscal_module },
+      { screen: 'z_reports' as const, icon: <PosNavIcon name="report" />, label: LABEL.z_reports },
+    ] : []),
   ]
 
-  const ADMIN_NAV_ITEMS: { screen: Screen; icon: ReactNode; label: string }[] = [
-    { screen: 'admin_dashboard', icon: <img src={dashboardIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_dashboard },
-    { screen: 'admin_tables', icon: <img src={chairIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_tables },
-    { screen: 'admin_menu', icon: <img src={cutleryIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_menu },
-    { screen: 'admin_stock', icon: <img src={featuresIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_stock },
-    { screen: 'admin_ingredients', icon: <img src={naturalIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_ingredients },
-    { screen: 'admin_history', icon: <img src={clipboardIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_history },
-    { screen: 'admin_reports', icon: <img src={billIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_reports },
-    { screen: 'admin_shift', icon: <img src={shiftIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_shift },
-    { screen: 'admin_roles', icon: <img src={userIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_roles },
-    { screen: 'admin_usage', icon: <img src={xisobotIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_usage },
-    { screen: 'admin_salary', icon: <img src={salaryIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_salary },
-    { screen: 'admin_branches', icon: <img src={locationIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_branches },
-    { screen: 'admin_settings', icon: <img src={settingsIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_settings },
-    { screen: 'admin_support', icon: <img src={supportIcon} alt="" className="sidebar-nav-img" />, label: LABEL.admin_support },
-  ]
-
-  const navItems = role === 'admin' ? ADMIN_NAV_ITEMS : role === 'cashier' ? CASHIER_NAV_ITEMS : WAITER_NAV_ITEMS
-  // Update checks run for every role (waiters/cashiers included): the modal
-  // is global, the sidebar button stays admin-only.
+  const adminScreens = ['dashboard', 'tables', 'menu', 'history', 'roles', 'shift', 'branches', 'settings'] as const
+  const extraNav = [
+    { screen: 'admin_ingredients', icon: <AdminIcon name="nav-ingredients.svg" />, label: LABEL.admin_ingredients },
+    { screen: 'admin_usage', icon: <AdminIcon name="nav-expenses.svg" />, label: LABEL.admin_usage },
+    { screen: 'admin_salary', icon: <AdminIcon name="nav-salaries.svg" />, label: LABEL.admin_salary },
+    { screen: 'admin_support', icon: <AdminIcon name="nav-help.svg" />, label: LABEL.admin_support },
+  ] satisfies { screen: Screen; icon: ReactNode; label: string }[]
+  const activeExtra = extraNav.find(item => item.screen === currentScreen)
+  const navItems = admin
+    ? adminScreens.map(name => ({ screen: ('admin_' + name) as Screen, icon: <AdminIcon name={'nav-' + name + '.svg'} />, label: LABEL['admin_' + name] }))
+        .concat(expanded ? extraNav : activeExtra ? [activeExtra] : [])
+    : kitchen ? [{ screen: 'kitchen_display' as const, icon: <PosNavIcon name="kitchen" />, label: LABEL.kitchen_display }]
+    : role === 'cashier' ? CASHIER_NAV_ITEMS : WAITER_NAV_ITEMS
   const mu = useMobileUpdate()
   return (
-    <div className={`layout${blocked ? ' mobile-connection-blocked' : ''}`}>
+    <div className={`layout${admin ? ' admin-layout' : ' pos-layout'}${blocked ? ' mobile-connection-blocked' : ''}`}>
       <aside className="sidebar" inert={blocked ? true : undefined}>
-        <div className="sidebar-nav">
+        <img className="pos-brand" src={admin ? "/admin-design/brand.svg" : "/pos-design/logo.png"} alt="Virtual Kassa" />
+        <nav className="sidebar-nav" id={admin ? "admin-nav" : undefined}>
           {navItems.map(item => (
             <button
               key={item.screen}
-              className={`sidebar-btn${currentScreen === item.screen ? ' active' : ''}`}
+              className={`sidebar-btn${currentScreen === item.screen || (item.screen === 'menu' && ['order', 'payment', 'cashier_payment', 'kitchen'].includes(currentScreen)) ? ' active' : ''}`}
               onClick={() => onNavigate(item.screen)}
               title={item.label}
+              aria-current={currentScreen === item.screen ? 'page' : undefined}
             >
-              <span className="sidebar-icon">{item.icon}</span>
+              <span className="sidebar-icon">{!admin && (item.screen === 'tables' || item.screen === 'menu') ? <img src={`/pos-design/nav-${item.screen}.png`} alt="" className="sidebar-nav-img" /> : item.icon}</span>
               <span className="sidebar-label">{item.label}</span>
             </button>
           ))}
-          {role === 'admin' && (isNativeMobile() ? <MobileUpdateButton hasUpdate={!!mu.info} busy={mu.checking} onClick={mu.openPanel} /> : <UpdateButton />)}
-          {role !== 'waiter' && (
-            <button
-              className="sidebar-btn sidebar-exit-btn"
-              onClick={() => { window.electronAPI?.exitFullscreen?.() }}
-              title={t('Выйти', 'Chiqish', 'Exit')}
-            >
-              <span className="sidebar-icon">
-                <img src={exitIcon} alt="" className="sidebar-nav-img" />
-              </span>
-              <span className="sidebar-label">{t('Выйти', 'Chiqish', 'Exit')}</span>
-            </button>
-          )}
+        </nav>
+        <div className="sidebar-bottom">
+          {admin && <button className="admin-more" aria-label={t('Дополнительные разделы', 'Qo‘shimcha bo‘limlar', 'More sections')} aria-expanded={expanded} aria-controls="admin-nav" onClick={() => setExpanded(open => !open)}><AdminGlyph name="down" /></button>}
+          <button className="pos-lock-btn" title={t('Заблокировать', 'Qulflash', 'Lock')} onClick={onLogout}>
+            <span className="sidebar-icon profile-nav-icon">
+              <img src={admin ? "/admin-design/nav-lock.svg" : "/pos-design/lock.png"} alt="" />
+            </span>
+            <span className="sidebar-label">{t('Блок', 'Qulflash', 'Lock')}</span>
+          </button>
         </div>
-        {role !== 'admin' && (
-          <div className="sidebar-bottom">
-            <button className={`sidebar-btn sidebar-profile-btn${currentScreen === 'profile' ? ' active' : ''}`} title={staffName} onClick={() => onNavigate('profile')}>
-              <span className="sidebar-icon profile-nav-icon">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                  <circle cx="12" cy="7" r="4" />
-                </svg>
-              </span>
-              <span className="sidebar-label">{staffName}</span>
-            </button>
-          </div>
-        )}
       </aside>
-      <main className="main-content">
+      <main className="main-content" data-admin-screen={admin ? currentScreen : undefined}>
+        <PosHeader screen={currentScreen} title={admin || kitchen || currentScreen === 'z_reports' ? LABEL[currentScreen] : undefined} staffName={staffName} role={role} onProfile={kitchen ? undefined : onProfile || (() => onNavigate('profile'))} profileOpen={profileOpen} />
         {isSlave && (
           <div style={{
             position: 'sticky', top: 0, zIndex: 50,
@@ -164,7 +139,11 @@ export default function Layout({ currentScreen, onNavigate, staffName, onLogout:
         )}
         {mobile && !!mobileConnection().host && sync.error && <div role="alert" className="pin-error" style={{ padding: 12 }}>{sync.error}</div>}
         <div className="mobile-content-shell" inert={blocked ? true : undefined}>{children}</div>
+        {admin && !blocked && profileOpen && renderAdminProfile?.(mobile
+          ? <MobileUpdateButton hasUpdate={!!mu.info} busy={mu.checking} onClick={mu.openPanel} icon="/admin-design/nav-update.svg" inProfile />
+          : <UpdateButton icon="/admin-design/nav-update.svg" inProfile />)}
       </main>
+      <TouchKeyboard key={currentScreen} />
       <DesktopAutoUpdate />
       <MobileUpdateModals info={mu.info} infoOpen={mu.infoOpen} onClose={() => mu.setInfoOpen(false)} />
     </div>

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { dataStore } from '../services/dataStore'
+import { dataStore, DIRECT_CASHIER_PAYMENT_KEY } from '../services/dataStore'
 import { getConnectedPrinters } from '../utils/printService'
 import { getCompanyTin, getCompanyName, getCompanyAddress, getCompanyPhone, getCompanyEmployee, saveCompanyData, isCompanyApiSynced } from '../utils/companyInfo'
 import { useUpdater } from '../updater'
@@ -11,6 +11,10 @@ import ExtraPrinterSettings from './ExtraPrinterSettings'
 import { isNativeMobile } from '../services/capacitor'
 import { useNetworkStore } from '../services/networkSocket'
 import { saveNetworkPrinters, getNetworkStatus } from '../services/network'
+import { useServicePercent, SERVICE_PERCENT_KEY } from '../utils/orderTotals'
+import { getPosKeyboardMode, hasPosKeyboard, setPosKeyboardMode, type PosKeyboardMode } from '../utils/posKeyboard'
+import type { TerminalStaff } from '../data/types'
+import { setKitchenScreenMode, useKitchenScreenMode } from '../services/kitchen'
 
 const PRINTERS_KEY = 'pos_v2_printer_name'
 const KITCHEN_PRINTERS_KEY = 'pos_v2_kitchen_printer_name'
@@ -43,11 +47,12 @@ interface PrinterRow {
 
 interface AdminSettingsProps {
   onLogout: () => void
-  onChangeRole: () => void
   onDataDeleted: () => void
+  directCashierPayment: boolean
+  staff?: TerminalStaff
 }
 
-export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }: AdminSettingsProps) {
+export default function AdminSettings({ onLogout, onDataDeleted, directCashierPayment, staff }: AdminSettingsProps) {
   const [deleteModal, setDeleteModal] = useState(false)
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteError, setDeleteError] = useState('')
@@ -67,11 +72,16 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
     waiter: { terminal: '', printer: dataStore.getItem(WAITER_PRINTERS_KEY) || '' },
   }))
   const [kitchenPaperSize, setKitchenPaperSize] = useState(dataStore.getItem(KITCHEN_PAPER_KEY) || '58')
+  const kitchenScreen = useKitchenScreenMode()
+  const [savingKitchenMode, setSavingKitchenMode] = useState(false)
+  const [kitchenModeError, setKitchenModeError] = useState('')
   const [paperSize, setPaperSize] = useState(dataStore.getItem(PAPER_KEY) || '58')
   const [language, setLanguage] = useState<Lang>(() => {
     const v = dataStore.getItem(LANG_KEY)
     return v === 'uz' ? 'uz' : v === 'en' ? 'en' : 'ru'
   })
+  const servicePercent = useServicePercent()
+  const [keyboardMode, setKeyboardMode] = useState(getPosKeyboardMode)
   const t = useT()
   const [logo, setLogo] = useState(getReceiptLogo())
   const [logoError, setLogoError] = useState('')
@@ -141,6 +151,15 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
     if (!target.terminal || target.terminal === net.terminalName) return printers
     const term = net.terminals.find(t => t.id === target.terminal)
     return term?.printers?.length ? term.printers : printers
+  }
+
+  async function changeKitchenMode(enabled: boolean) {
+    if (!staff || savingKitchenMode) return
+    setSavingKitchenMode(true)
+    setKitchenModeError('')
+    try { await setKitchenScreenMode(staff, enabled) }
+    catch (error) { setKitchenModeError(error instanceof Error ? error.message : String(error)) }
+    finally { setSavingKitchenMode(false) }
   }
 
   function handlePrinterTargetChange(key: 'receipt' | 'kitchen' | 'waiter', patch: Partial<PrinterRow>) {
@@ -242,9 +261,6 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
 
   return (
     <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Настройки', 'Sozlamalar', 'Settings')}</h1>
-      </div>
       <div className="admin-settings-grid">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
           <NetworkSetup />
@@ -259,9 +275,22 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
                   <button className={`admin-settings-lang-btn${language === 'en' ? ' active' : ''}`} onClick={() => handleLangChange('en')}>English</button>
                 </div>
               </div>
+              {hasPosKeyboard() && (
+                <label className="admin-settings-label">
+                  {t('Экранная клавиатура', 'Ekran klaviaturasi', 'On-screen keyboard')}
+                  <select className="modal-input" value={keyboardMode} onChange={event => {
+                    const mode = event.target.value as PosKeyboardMode
+                    setPosKeyboardMode(mode)
+                    setKeyboardMode(mode)
+                  }}>
+                    <option value="touch">{t('При касании поля', 'Maydonga teginilganda', 'When touching a field')}</option>
+                    <option value="always">{t('При касании или щелчке мышью', 'Teginishda yoki sichqoncha bosilganda', 'On touch or mouse click')}</option>
+                    <option value="off">{t('Выключена', 'O‘chirilgan', 'Off')}</option>
+                  </select>
+                </label>
+              )}
               <div className="admin-settings-divider" />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <button onClick={onChangeRole} style={{ padding: '13px 44px', border: '1px solid #e2e8f0', borderRadius: 8, background: '#fff', color: '#1e293b', fontSize: 15, fontWeight: 600, cursor: 'pointer', width: '100%' }}>{t('Сменить роль', 'Rolni almashtirish', 'Change role')}</button>
                 <button onClick={onLogout} style={{ padding: '13px 44px', border: '1px solid #ef4444', borderRadius: 8, background: '#fef2f2', color: '#dc2626', fontSize: 15, fontWeight: 600, cursor: 'pointer', width: '100%' }}>{t('Выйти с аккаунта', 'Akkauntdan chiqish', 'Log out')}</button>
                 <button onClick={() => { setDeletePassword(''); setDeleteError(''); setDeleteModal(true) }} style={{ padding: '13px 34px', border: '1px solid #ef4444', borderRadius: 8, background: '#fff', color: '#dc2626', fontSize: 14, fontWeight: 600, cursor: 'pointer', width: '100%' }}>{t('Удалить данные', 'Ma\'lumotlarni o\'chirish', 'Delete data')}</button>
               </div>
@@ -309,6 +338,16 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
                   </select>
                 </div>
               </div>
+              <label className="admin-printing-option">
+                <input type="checkbox" checked={directCashierPayment} aria-describedby="direct-cashier-payment-description"
+                  onChange={event => dataStore.setItem(DIRECT_CASHIER_PAYMENT_KEY, String(event.target.checked))} />
+                {t('Отключить другие роли', 'Boshqa rollarni o‘chirish', 'Skip other roles')}
+              </label>
+              <p id="direct-cashier-payment-description" className="admin-printing-option-description">
+                {t('Кассир сразу переходит к оплате без отправки на кухню, подтверждения и предварительного счёта.',
+                  'Kassir buyurtmani oshxonaga yubormasdan, tasdiqlamasdan va dastlabki hisob chiqarmasdan to‘lovga o‘tadi.',
+                  'The cashier goes straight to payment, skipping kitchen dispatch, order confirmation and the advance bill.')}
+              </p>
             </div>
             <div className="admin-settings-divider" />
             <div>
@@ -342,6 +381,11 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
                   </select>
                 </div>
               </div>
+              <label className="admin-printing-option">
+                <input type="checkbox" checked={kitchenScreen} disabled={!staff || savingKitchenMode} onChange={event => void changeKitchenMode(event.target.checked)} />
+                {t('Использовать экран вместо принтера', 'Printer o‘rniga ekrandan foydalanish', 'Use a display instead of the printer')}
+              </label>
+              {kitchenModeError && <div className="admin-error" role="alert">{kitchenModeError}</div>}
             </div>
             <div className="admin-settings-divider" />
             <div>
@@ -509,9 +553,18 @@ export default function AdminSettings({ onLogout, onChangeRole, onDataDeleted }:
         </div>
       </div>
 
-      <div style={{ textAlign: 'center', padding: '8px 0 4px', color: '#94a3b8', fontSize: 13 }}>
+      <section className="admin-settings-service">
+        <h3 className="shift-title">{t('Сервисный сбор', 'Xizmat haqi', 'Service charge')}</h3>
+        <label className="admin-settings-label" htmlFor="admin-service-percent">{t('Процент обслуживания (%)', 'Xizmat haqi (%)', 'Service charge (%)')}</label>
+        <input id="admin-service-percent" className="modal-input" type="number" inputMode="decimal" min="0" max="100" step="0.1" value={servicePercent} onChange={event => {
+          const value = Math.min(100, Math.max(0, Number(event.target.value) || 0))
+          dataStore.setItem(SERVICE_PERCENT_KEY, String(value))
+        }} />
+      </section>
+      <footer className="admin-settings-version">
         {t('Версия приложения', 'Ilova versiyasi', 'App version')}: v{appVersion}
-      </div>
+      </footer>
+
       {deleteModal && (
         <div className="modal-overlay" onClick={() => { if (!deleting) { setDeleteModal(false); setDeletePassword(''); setDeleteError('') } }}>
           <div className="modal-content" style={{ width: 420 }} onClick={e => e.stopPropagation()}>

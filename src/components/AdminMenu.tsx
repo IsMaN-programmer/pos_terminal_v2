@@ -1,414 +1,233 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useSyncExternalStore } from 'react'
 import { dataStore } from '../services/dataStore'
 import { useT, tr } from '../i18n'
-import {
-  getCabinetContext,
-  fetchCatalogs,
-  upsertCatalog,
-  deleteCatalogs,
-  loadCatalogMapping,
-  saveCatalogMapping,
-  errorMessage,
-} from '../services/cabinetSync'
-import { claimAutoCabinetSync } from '../services/autoCabinetSync'
-interface StockGood {
-  id: number
-  name: string
-  mxik: string
-  mxikName: string
-  barcode?: string
-  unit: string
-  sum: number
-  qqs: number
-  category: string
-  type: 'dish' | 'additive'
-  quantity: number
-  unlimited: boolean
-}
-
-const GOODS_KEY = 'pos_v2_stock_goods'
-const CAT_STORAGE_KEY = 'pos_v2_menu_categories'
-
-function loadGoods(): StockGood[] {
-  try {
-    const r = dataStore.getItem(GOODS_KEY)
-    if (!r) return []
-    const parsed = JSON.parse(r)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((g: any) => g && typeof g === 'object' && g.name && g.mxik)
-  } catch { return [] }
-}
-
-function loadExtraCategories(): string[] {
-  try {
-    const raw = dataStore.getItem(CAT_STORAGE_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch { return [] }
-}
-
-function saveExtraCategories(list: string[]) {
-  dataStore.setItem(CAT_STORAGE_KEY, JSON.stringify(list))
-}
+import { errorMessage } from '../services/cabinetSync'
+import { INGREDIENT_RECIPES_KEY, loadRecipes } from '../services/ingredients'
+import { deleteMenuGoods, findMenuDishIndex, loadCategories, loadGoods, loadMenuItems, saveCategories, saveGoods, saveMenuItems, type StockGood } from '../services/menuInventory'
+import { getMenuSyncState, renameCategoryContents, subscribeMenuSync, syncCabinetMenu } from '../services/menuCabinetSync'
+import MenuItemEditor from './AdminStock'
+import MenuRecipeDialog from './MenuRecipeDialog'
+import { AdminDialog, AdminGlyph, AdminHeading, AdminIcon } from './AdminUi'
+import PosToast from './PosToast'
 
 export default function AdminMenu() {
-  const [goods, setGoods] = useState<StockGood[]>([])
-  const [search, setSearch] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('Все')
-  const [extraCategories, setExtraCategories] = useState<string[]>([])
-  const [actionMode, setActionMode] = useState<'edit' | 'delete' | null>(null)
-  const [modal, setModal] = useState<{ type: 'add' | 'edit' | 'delete'; name?: string } | null>(null)
-  const [formName, setFormName] = useState('')
-  const [syncing, setSyncing] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
   const t = useT()
+  const [goods, setGoods] = useState(loadGoods)
+  const [menu, setMenu] = useState(loadMenuItems)
+  const [extraCategories, setExtraCategories] = useState(loadCategories)
+  const [recipes, setRecipes] = useState(loadRecipes)
+  const [itemType, setItemType] = useState<StockGood['type']>('dish')
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('')
+  const [status, setStatus] = useState('')
+  const [categoryDialog, setCategoryDialog] = useState<{ action: 'add' | 'edit' | 'delete'; name?: string } | null>(null)
+  const [categoryName, setCategoryName] = useState('')
+  const [categoryError, setCategoryError] = useState('')
+  const [itemEditor, setItemEditor] = useState<{ goodId?: number; category?: string; itemType?: StockGood['type'] } | null>(null)
+  const [removeItem, setRemoveItem] = useState<StockGood | null>(null)
+  const [recipeItem, setRecipeItem] = useState<StockGood | null>(null)
+  const { syncing, automaticError } = useSyncExternalStore(subscribeMenuSync, getMenuSyncState)
+  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null)
+  function showToast(message: string, tone: 'success' | 'error' = 'success') { setToast({ message, tone }) }
 
-  const showToast = (msg: string, duration = 4000) => {
-    setToast(msg)
-    setTimeout(() => setToast(null), duration)
-  }
-
-  function loadData() {
+  useEffect(() => {
+    const close = [
+      dataStore.subscribe('pos_v2_stock_goods', () => setGoods(loadGoods())),
+      dataStore.subscribe('pos_v2_menu', () => setMenu(loadMenuItems())),
+      dataStore.subscribe('pos_v2_menu_categories', () => setExtraCategories(loadCategories())),
+      dataStore.subscribe(INGREDIENT_RECIPES_KEY, () => setRecipes(loadRecipes())),
+    ]
     setGoods(loadGoods())
-    setExtraCategories(loadExtraCategories())
-  }
+    setMenu(loadMenuItems())
+    setExtraCategories(loadCategories())
+    return () => close.forEach(unsubscribe => unsubscribe())
+  }, [])
 
-  useEffect(() => { loadData() }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 3500)
+    return () => clearTimeout(timer)
+  }, [toast])
 
-  const dishes = useMemo(() => goods.filter(g => g.type === 'dish'), [goods])
-
-  const categories = useMemo(() => {
-    const fromDishes = [...new Set(dishes.map(d => d.category))]
-    const all = ['Все', ...extraCategories, ...fromDishes.filter(c => c !== 'Все' && !extraCategories.includes(c))]
-    return [...new Set(all)]
-  }, [dishes, extraCategories])
-
-  const filtered = dishes.filter(item => {
-    const matchCategory = categoryFilter === 'Все' || item.category === categoryFilter
-    const matchSearch = !search || item.name.toLowerCase().includes(search.toLowerCase()) || item.mxik.toLowerCase().includes(search.toLowerCase())
-    return matchCategory && matchSearch
+  const dishesShown = itemType === 'dish'
+  const categories = [...new Set([...extraCategories, ...goods.map(item => item.category)])].filter(name => !!name && name !== 'Все')
+  const categoryHasOtherType = goods.some(item => item.category === category && item.type !== itemType)
+  const canDeleteCategory = !categoryHasOtherType || goods.some(item => item.category === category && item.type === itemType)
+  const items = goods.filter(item => item.type === itemType).map(item => {
+    const dish = dishesShown ? menu[findMenuDishIndex(menu, item)] : undefined
+    return { item, photo: item.photo || dish?.photo, available: !dishesShown || (item.available ?? dish?.available) !== false }
   })
+  const query = search.trim().toLocaleLowerCase()
+  const filtered = items.filter(({ item, available }) => (!category || item.category === category)
+    && (!dishesShown || !status || (status === 'available') === available)
+    && (!query || [item.name, item.mxik, item.barcode || ''].some(value => value.toLocaleLowerCase().includes(query))))
 
-  function handleCategoryClick(cat: string) {
-    if (cat === 'Все') { setCategoryFilter('Все'); return }
-    if (actionMode === 'edit') {
-      setFormName(cat)
-      setModal({ type: 'edit', name: cat })
-      setActionMode(null)
-    } else if (actionMode === 'delete') {
-      setFormName(cat)
-      setModal({ type: 'delete', name: cat })
-      setActionMode(null)
+  function toggleAvailability(id: number) {
+    const goods = loadGoods()
+    const menu = loadMenuItems()
+    const item = goods.find(good => good.id === id && good.type === 'dish')
+    if (!item) return
+    const index = findMenuDishIndex(menu, item)
+    const available = (item.available ?? menu[index]?.available) === false
+    const next = { ...item, available }
+    saveGoods(goods.map(good => good.id === id ? next : good))
+    if (index !== -1) saveMenuItems(menu.map((dish, position) => position === index ? { ...dish, available } : dish))
+  }
+
+  function openCategory(action: 'add' | 'edit' | 'delete', name?: string) {
+    setCategoryName(name || '')
+    setCategoryError('')
+    setCategoryDialog({ action, name })
+  }
+
+  function saveCategory() {
+    const dialog = categoryDialog
+    if (!dialog) return
+    const name = categoryName.trim()
+    const previousName = dialog.name
+    const current = loadCategories()
+    if (dialog.action === 'delete' && previousName) {
+      const members = loadGoods().filter(good => good.category === previousName)
+      deleteMenuGoods(members.filter(good => good.type === itemType))
+      if (members.every(good => good.type === itemType)) saveCategories(current.filter(value => value !== previousName))
+      if (category === previousName) setCategory('')
     } else {
-      setCategoryFilter(cat)
-    }
-  }
-
-  function handleSaveCategory() {
-    const name = formName.trim()
-    if (!name) return
-    if (modal?.type === 'add') {
-      if (!extraCategories.includes(name)) {
-        const updated = [...extraCategories, name]
-        saveExtraCategories(updated)
-        setExtraCategories(updated)
+      if (!name) return
+      if (categories.some(value => value !== previousName && value.toLocaleLowerCase() === name.toLocaleLowerCase()) || name === 'Все') {
+        setCategoryError(t('Категория с таким названием уже есть', 'Bu nomdagi kategoriya mavjud', 'A category with this name already exists'))
+        return
       }
-    } else if (modal?.type === 'edit' && modal.name) {
-      const oldName = modal.name
-      if (name !== oldName && !categories.includes(name)) {
-        const updated = extraCategories.map(c => c === oldName ? name : c)
-        saveExtraCategories(updated)
-        setExtraCategories(updated)
-        const allGoods = loadGoods()
-        const changed = allGoods.some(g => g.category === oldName)
-        if (changed) {
-          const newGoods = allGoods.map(g => g.category === oldName ? { ...g, category: name } : g)
-          dataStore.setItem(GOODS_KEY, JSON.stringify(newGoods))
-          setGoods(newGoods)
-        }
-        if (categoryFilter === oldName) setCategoryFilter(name)
-      }
+      if (dialog.action === 'edit' && previousName) {
+        if (name !== previousName) renameCategoryContents(previousName, name)
+        saveCategories([...new Set([...current.filter(value => value !== previousName), name])])
+      } else saveCategories([...current, name])
+      setCategory(name)
     }
-    setModal(null)
+    setCategoryDialog(null)
   }
 
-  function handleDeleteCategory(catName: string) {
-    finishDeleteCategory(catName)
-  }
-
-  function finishDeleteCategory(catName: string) {
-    const allGoods = loadGoods()
-    const removed = allGoods.filter(g => g.category !== catName)
-    dataStore.setItem(GOODS_KEY, JSON.stringify(removed))
-    setGoods(removed)
-    const updated = extraCategories.filter(c => c !== catName)
-    saveExtraCategories(updated)
-    setExtraCategories(updated)
-    if (categoryFilter === catName) setCategoryFilter('Все')
-    setModal(null)
-  }
+  const syncError = t('Не удалось загрузить меню из кабинета. Проверьте подключение и вход в систему.',
+    'Kabinetdan menyuni yuklab bo‘lmadi. Ulanish va tizimga kirishni tekshiring.',
+    'Could not load the menu from Cabinet. Check the connection and sign-in.')
 
   async function syncWithCabinet() {
-    setSyncing(true)
     try {
-      const ctx = getCabinetContext()
-      if (!ctx) throw new Error('cabinet_no_context')
-      const catalogs = await fetchCatalogs()
-      const mapping = loadCatalogMapping()
-      const active = catalogs.filter(c => !c.isDelete)
-      const activeById = new Map(active.map(c => [c.id, c]))
-      const activeNames = new Set(active.map(c => c.name))
-
-      let added = 0, updated = 0, removed = 0
-      const storeCategories = loadExtraCategories()
-      const next = [...storeCategories]
-      const localSet = new Set(storeCategories)
-      const handledIds = new Set<number>()
-
-      function renameGoodsCategory(oldName: string, newName: string) {
-        const allGoods = loadGoods()
-        if (allGoods.some(g => g.category === oldName)) {
-          const newGoods = allGoods.map(g => g.category === oldName ? { ...g, category: newName } : g)
-          dataStore.setItem(GOODS_KEY, JSON.stringify(newGoods))
-          setGoods(newGoods)
-        }
-      }
-
-      for (const m of [...mapping]) {
-        handledIds.add(m.id)
-        const fresh = activeById.get(m.id)
-        const localHas = localSet.has(m.name)
-        const candidate = next.find(n => n !== m.name && !activeNames.has(n) && !mapping.some(x => x !== m && x.name === n))
-        if (fresh) {
-          if (fresh.name !== m.name) {
-            if (localHas) {
-              const lIdx = next.indexOf(m.name)
-              if (lIdx !== -1) next[lIdx] = fresh.name
-              renameGoodsCategory(m.name, fresh.name)
-              m.name = fresh.name
-              updated++
-              continue
-            }
-            if (candidate) {
-              try {
-                await upsertCatalog({ id: m.id, name: candidate, sortOrder: m.sortOrder })
-                m.name = candidate
-                updated++
-              } catch { /* retry on next sync */ }
-              continue
-            }
-            if (!next.includes(fresh.name)) next.push(fresh.name)
-            renameGoodsCategory(m.name, fresh.name)
-            m.name = fresh.name
-            updated++
-            continue
-          }
-          if (!localHas) {
-            if (candidate) {
-              try {
-                await upsertCatalog({ id: m.id, name: candidate, sortOrder: m.sortOrder })
-                m.name = candidate
-                updated++
-              } catch { /* retry on next sync */ }
-            } else {
-              try {
-                await deleteCatalogs([m.id])
-                removed++
-              } catch { /* retry on next sync */ }
-              const mi = mapping.indexOf(m)
-              if (mi !== -1) mapping.splice(mi, 1)
-            }
-          }
-        } else {
-          const live = active.find(x => x.name === m.name)
-          if (live) {
-            m.id = live.id
-            continue
-          }
-          if (localHas) {
-            const idx = next.indexOf(m.name)
-            if (idx !== -1) {
-              next.splice(idx, 1)
-              removed++
-            }
-          }
-          const mi = mapping.indexOf(m)
-          if (mi !== -1) mapping.splice(mi, 1)
-        }
-      }
-
-      for (const c of active) {
-        if (handledIds.has(c.id)) continue
-        if (mapping.some(m => m.id === c.id)) continue
-        if (!next.includes(c.name)) {
-          next.push(c.name)
-          added++
-        }
-        mapping.push({ id: c.id, name: c.name, sortOrder: c.sortOrder })
-      }
-
-      for (const name of next) {
-        if (mapping.some(m => m.name === name)) continue
-        if (activeNames.has(name)) continue
-        try {
-          const id = await upsertCatalog({ name, sortOrder: active.length + 1 })
-          const existing = mapping.find(x => x.id === id)
-          if (existing) existing.name = name
-          else mapping.push({ id, name, sortOrder: active.length + 1 })
-          added++
-        } catch { /* keep local-only, retry on next sync */ }
-      }
-
-      saveCatalogMapping(mapping)
-      saveExtraCategories(next)
-      setExtraCategories(next)
-
+      const { categories, dishes } = await syncCabinetMenu(true)
+      const { added, updated, removed } = categories
       const catWord = (n: number) => n % 10 === 1 && n % 100 !== 11 ? 'категория' : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? 'категории' : 'категорий'
       const parts: string[] = []
       if (added > 0) parts.push(tr(`Добавлено ${added} ${catWord(added)}`, `Qo'shildi ${added} kategoriya`))
       if (updated > 0) parts.push(tr(`Обновлено ${updated} ${catWord(updated)}`, `Yangilandi ${updated} kategoriya`))
       if (removed > 0) parts.push(tr(`Удалено ${removed} ${catWord(removed)}`, `O'chirildi ${removed} kategoriya`))
-      showToast(parts.length > 0 ? parts.join(', ') : tr('Обновлений нет', 'Yangilanish yo\'q', 'No updates'), 5000)
-    } catch (e) {
-      showToast(errorMessage(e, tr('Не удалось синхронизировать с кабинетом. Проверьте вход в систему и интернет.', 'Kabinet bilan sinxronlash amalga oshmadi. Tizimga kirish va internetni tekshiring.', 'Failed to sync with back office. Please check login and internet connection.')))
-    } finally {
-      setSyncing(false)
+      if (dishes.added || dishes.updated || dishes.removed) {
+        parts.push(t(`Позиции меню +${dishes.added} · обновлено ${dishes.updated} · удалено ${dishes.removed}`,
+          `Menyu +${dishes.added} · yangilandi ${dishes.updated} · o‘chirildi ${dishes.removed}`,
+          `Menu items +${dishes.added} · ${dishes.updated} updated · ${dishes.removed} removed`))
+      }
+      showToast(parts.length > 0 ? parts.join(', ') : tr('Обновлений нет', 'Yangilanish yo‘q', 'No updates'))
+    } catch (error) {
+      showToast(errorMessage(error, syncError), 'error')
     }
   }
 
-  useEffect(() => {
-    if (claimAutoCabinetSync('menu')) void syncWithCabinet()
-  }, [])
+  const addItem = dishesShown ? t('Добавить блюдо', 'Taom qo‘shish', 'Add dish') : t('Добавить добавку', 'Qo‘shimcha qo‘shish', 'Add extra')
+  const addCategory = t('Добавить категорию', 'Kategoriya qo‘shish', 'Add category')
+  const edit = t('Редактировать', 'Tahrirlash', 'Edit')
+  const remove = t('Удалить', 'O‘chirish', 'Delete')
+  const availableLabel = t('В наличии', 'Mavjud', 'Available')
+  const unavailableLabel = t('Недоступно', 'Tugagan', 'Unavailable')
+  const cancel = t('Отмена', 'Bekor qilish', 'Cancel')
+  const ingredientLabel = t('Добавить ингредиенты', 'Ingredientlar qo‘shish', 'Add ingredients')
+  const deleteCategoryMessage = !categoryHasOtherType
+    ? t('Категория и позиции в ней будут удалены из меню.', 'Kategoriya va undagi mahsulotlar menyudan o‘chiriladi.', 'This removes the category and its items from the menu.')
+    : dishesShown
+      ? t('Будут удалены все блюда в этой категории.', 'Bu kategoriyadagi barcha taomlar o‘chiriladi.', 'This removes all dishes in this category.')
+      : t('Будут удалены все добавки в этой категории.', 'Bu kategoriyadagi barcha qo‘shimchalar o‘chiriladi.', 'This removes all extras in this category.')
 
-  return (
-    <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">
-          {t('Категории меню', 'Menyu kategoriyalari', 'Menu categories')}
-        </h1>
-      </div>
-
-      <div className="admin-categories-row">
-        {categories.map(cat => (
-          <button
-            key={cat}
-            className={`admin-cat-chip${categoryFilter === cat ? ' active' : ''}${actionMode ? ' at-clickable' : ''}${actionMode === 'edit' ? ' at-highlight-edit' : ''}${actionMode === 'delete' ? ' at-highlight-del' : ''}`}
-            onClick={() => handleCategoryClick(cat)}
-          >
-            {cat}
-          </button>
-        ))}
-        <button className="admin-cat-add-btn" title={t('Добавить категорию', 'Kategoriya qo\'shish', 'Add category')} onClick={() => { setFormName(''); setModal({ type: 'add' }) }}>+</button>
-      </div>
-
-      <div className="admin-toolbar">
-        <div className="admin-search-wrap">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input className="admin-search-input" placeholder={t('Поиск по блюду или МХИК...', 'Taom yoki MXIK bo\'yicha qidirish...', 'Search by dish or MXIK...')} value={search} onChange={e => setSearch(e.target.value)} />
-        </div>
-        <button className={`at-action-btn${actionMode === 'edit' ? ' active' : ''}`} onClick={() => setActionMode(a => a === 'edit' ? null : 'edit')}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-          </svg>
-          {t('Изменить', 'O\'zgartirish', 'Edit')}
-        </button>
-        <button className={`at-action-btn at-action-del${actionMode === 'delete' ? ' active' : ''}`} onClick={() => setActionMode(a => a === 'delete' ? null : 'delete')}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="3 6 5 6 21 6" />
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-          </svg>
-          {t('Удалить', 'O\'chirish', 'Delete')}
-        </button>
-        <button className="at-action-btn at-action-sync" disabled={syncing} onClick={syncWithCabinet}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="23 4 23 10 17 10" />
-            <polyline points="1 20 1 14 7 14" />
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-          </svg>
-          {syncing ? t('Синхронизация...', 'Sinxronlash...', 'Syncing...') : t('Синхронизация', 'Sinxronlash', 'Synchronization')}
-        </button>
-      </div>
-
-      {actionMode && <div className="at-hint">{actionMode === 'edit' ? t('Нажмите на категорию, чтобы изменить', 'Kategoriyani o\'zgartirish uchun bosing', 'Tap category to edit') : t('Нажмите на категорию, чтобы удалить', 'Kategoriyani o\'chirish uchun bosing', 'Tap category to delete')}</div>}
-
-      <div className="admin-table-wrap">
-        <table className="admin-table">
-          <thead>
-            <tr>
-              <th>№</th>
-              <th>{t('Имя', 'Nomi', 'Name')}</th>
-              <th>{t('Мхик код', 'MXIK kodi', 'MXIK code')}</th>
-              <th>{t('Сумма', 'Summa', 'Amount')}</th>
-              <th>{t('Категория', 'Kategoriya', 'Category')}</th>
-              <th>{t('Единица измерения', 'O\'lchov birligi', 'Unit of measure')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((item, idx) => (
-              <tr key={item.id}>
-                <td>{idx + 1}</td>
-                <td style={{ fontWeight: 600 }}>{item.name}</td>
-                <td style={{ fontWeight: 600 }}>{item.mxik}</td>
-                <td>{item.sum.toLocaleString()} {t('сум', 'so\'m', 'sum')}</td>
-                <td><span className="admin-role-badge">{item.category}</span></td>
-                <td>{item.unit}</td>
-              </tr>
-            ))}
-            {filtered.length === 0 && (
-              <tr><td colSpan={6} style={{ textAlign: 'center', color: '#94a3b8', padding: 40 }}>{t('Нет блюд', 'Taomlar yo\'q', 'No dishes')}</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {modal?.type === 'add' && (
-        <div className="modal-overlay" onClick={() => setModal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h3 className="modal-title">{t('Добавить категорию', 'Kategoriya qo\'shish', 'Add category')}</h3>
-            <input className="modal-input" placeholder={t('Название категории...', 'Kategoriya nomi...', 'Category name...')} value={formName} onChange={e => setFormName(e.target.value)} />
-            <div className="modal-actions">
-              <button className="modal-btn cancel" onClick={() => setModal(null)}>{t('Назад', 'Orqaga', 'Back')}</button>
-              <button className="modal-btn save" onClick={handleSaveCategory}>{t('Сохранить', 'Saqlash', 'Save')}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {modal?.type === 'edit' && (
-        <div className="modal-overlay" onClick={() => setModal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h3 className="modal-title">{t('Изменить категорию', 'Kategoriyani o\'zgartirish', 'Edit category')}</h3>
-            <input className="modal-input" placeholder={t('Название категории...', 'Kategoriya nomi...', 'Category name...')} value={formName} onChange={e => setFormName(e.target.value)} />
-            <div className="modal-actions">
-              <button className="modal-btn cancel" onClick={() => setModal(null)}>{t('Назад', 'Orqaga', 'Back')}</button>
-              <button className="modal-btn save" onClick={handleSaveCategory}>{t('Сохранить', 'Saqlash', 'Save')}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {modal?.type === 'delete' && (
-        <div className="modal-overlay" onClick={() => setModal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h3 className="modal-title">{t('Удалить категорию', 'Kategoriyani o\'chirish', 'Delete category')}</h3>
-            <p style={{ color: '#64748b', fontSize: 14, marginBottom: 16 }}>
-              {t(`Все блюда в категории «${modal.name}» также будут удалены из склада. Продолжить?`, `«${modal.name}» kategoriyasidagi barcha taomlar ombordan ham o\'chiriladi. Davom etasizmi?`, `All dishes in category "${modal.name}" will also be removed from stock. Continue?`)}
-            </p>
-            <div className="modal-actions">
-              <button className="modal-btn cancel" onClick={() => setModal(null)}>{t('Назад', 'Orqaga', 'Back')}</button>
-              <button className="modal-btn" style={{ background: '#ef4444', color: '#fff', border: 'none' }} onClick={() => handleDeleteCategory(modal.name!)}>{t('Удалить', 'O\'chirish', 'Delete')}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {toast && (
-        <div className="toast-overlay">
-          <div className="toast-msg">{toast}</div>
-        </div>
-      )}
+  return <div className="admin-page admin-menu-page">
+    <AdminHeading title={t('Управление меню', 'Menyuni boshqarish', 'Menu management')} description={t('Блюда, добавки и остатки', 'Taomlar, qo‘shimchalar va qoldiqlar', 'Dishes, extras and stock')}>
+      <button className="admin-button" disabled={syncing} onClick={() => void syncWithCabinet()}><AdminGlyph name="sync" />{syncing ? t('Синхронизация…', 'Sinxronlanmoqda…', 'Syncing…') : t('Синхронизация', 'Sinxronlash', 'Sync')}</button>
+      <button className="admin-button admin-primary" disabled={syncing} onClick={() => setItemEditor({ itemType, category: category || categories[0] })}>{addItem}<AdminGlyph name="add" /></button>
+    </AdminHeading>
+    {automaticError != null && <p className="admin-error" role="alert">{errorMessage(automaticError, syncError)}</p>}
+    <div className="admin-chips admin-menu-types" role="group" aria-label={t('Тип позиции', 'Mahsulot turi', 'Item type')}>
+      {(['dish', 'additive'] as const).map(type => <button key={type} className={`admin-button${itemType === type ? ' admin-primary' : ''}`}
+        aria-pressed={itemType === type} onClick={() => { setItemType(type); setCategory('') }}>
+        {type === 'dish' ? t('Блюда', 'Taomlar', 'Dishes') : t('Добавки', 'Qo‘shimchalar', 'Extras')}
+      </button>)}
     </div>
-  )
+    <div className={`admin-menu-filters${dishesShown ? '' : ' admin-menu-filters-search-only'}`}>
+      <label className="admin-search"><AdminGlyph name="search" /><input type="search" aria-label={t('Поиск по меню', 'Menyudan qidirish', 'Search menu')} placeholder={t('Название, МХИК или штрихкод', 'Nom, MXIK yoki shtrix-kod', 'Name, MXIK or barcode')} value={search} onChange={e => setSearch(e.target.value)} /></label>
+      {dishesShown && <select className="admin-select" value={status} aria-label={t('Наличие', 'Mavjudlik', 'Availability')} onChange={e => setStatus(e.target.value)}>
+        <option value="">{t('Все статусы', 'Barcha holatlar', 'All statuses')}</option>
+        <option value="available">{availableLabel}</option><option value="unavailable">{unavailableLabel}</option>
+      </select>}
+    </div>
+    <div className="admin-chips">
+      <button className={`admin-button${!category ? ' admin-primary' : ''}`} aria-pressed={!category} onClick={() => setCategory('')}>{t('Все', 'Barchasi', 'All')}</button>
+      {categories.map(name => <button key={name} className={`admin-button${category === name ? ' admin-primary' : ''}`} aria-pressed={category === name} onClick={() => setCategory(name)}>{name}</button>)}
+      <button className="admin-button admin-primary" disabled={syncing} onClick={() => openCategory('add')}>{addCategory}<AdminGlyph name="add" /></button>
+      {category && <>
+        <button className="admin-button admin-square" disabled={syncing} aria-label={t('Редактировать категорию', 'Kategoriyani tahrirlash', 'Edit category')} onClick={() => openCategory('edit', category)}><AdminGlyph name="edit" /></button>
+        {canDeleteCategory && <button className="admin-button admin-square admin-danger" disabled={syncing} aria-label={t('Удалить категорию', 'Kategoriyani o‘chirish', 'Delete category')} onClick={() => openCategory('delete', category)}><AdminGlyph name="delete" /></button>}
+      </>}
+    </div>
+    <div className="admin-menu-caption"><h3>{category || (dishesShown ? t('Все блюда', 'Barcha taomlar', 'All dishes') : t('Все добавки', 'Barcha qo‘shimchalar', 'All extras'))}</h3><span>{filtered.length} {t('позиций', 'ta mahsulot', 'items')}</span></div>
+    {filtered.length ? <div className="admin-menu-grid">
+      {filtered.map(({ item, photo, available }) => <article className="admin-panel admin-menu-card" key={item.id}>
+        <div className="admin-menu-photo" data-available={available}>
+          {photo ? <img src={photo} alt="" loading="lazy" /> : <span aria-hidden="true">{[...item.name.trim()][0]?.toLocaleUpperCase()}</span>}
+          {dishesShown && !available && <b>{unavailableLabel}</b>}
+        </div>
+        <h4 title={item.name}>{item.name}</h4><small title={item.category}>{item.category || '—'}</small>
+        <strong>{item.sum.toLocaleString(t('ru-RU', 'uz-UZ', 'en-GB'))} {t('сум', 'so‘m', 'sum')}</strong>
+        <div className="admin-menu-card-stock">
+          <span>{t('Остаток', 'Qoldiq', 'Stock')} · {item.unlimited ? t('Без ограничения', 'Cheklanmagan', 'Unlimited') : `${item.quantity} ${item.unit}`}</span>
+          <button type="button" className={`ing-row-add-btn${recipes[item.mxik]?.length ? ' has-recipe' : ''}`}
+            disabled={syncing} title={ingredientLabel} aria-label={`${ingredientLabel} · ${item.name}`} onClick={() => setRecipeItem(item)}>+</button>
+        </div>
+        <div className="admin-menu-card-actions">
+          {dishesShown && <>
+            <span className={`admin-badge ${available ? 'paid' : 'refunded'}`}>{available ? availableLabel : unavailableLabel}</span>
+            <button role="switch" aria-checked={available} aria-label={`${t('Наличие', 'Mavjudlik', 'Availability')} · ${item.name}`} className="admin-switch" disabled={syncing} onClick={() => toggleAvailability(item.id)} />
+          </>}
+          <button className="admin-button admin-square" aria-label={`${edit} ${item.name}`} disabled={syncing} onClick={() => setItemEditor({ goodId: item.id })}><AdminGlyph name="edit" /></button>
+          <button className="admin-button admin-square admin-danger-solid" aria-label={`${remove} ${item.name}`} disabled={syncing} onClick={() => setRemoveItem(item)}><AdminGlyph name="delete" /></button>
+        </div>
+      </article>)}
+    </div> : <div className="admin-panel admin-empty"><AdminIcon name="menu-upload.svg" /><strong>
+      {dishesShown && syncing ? t('Загружаем блюда из кабинета…', 'Taomlar kabinetdan yuklanmoqda…', 'Loading dishes from Cabinet…')
+        : dishesShown ? t('Блюда не найдены', 'Taomlar topilmadi', 'No dishes found') : t('Добавки не найдены', 'Qo‘shimchalar topilmadi', 'No extras found')}
+    </strong></div>}
+    {itemEditor && <MenuItemEditor editor={{ ...itemEditor, onClose: () => setItemEditor(null), onSaved: item => {
+      if (item.type !== itemType) { setItemType(item.type); setCategory(''); setSearch('') }
+    } }} />}
+    {recipeItem && <MenuRecipeDialog item={recipeItem} onClose={() => setRecipeItem(null)} onSaved={() => {
+      setRecipes(loadRecipes())
+      setRecipeItem(null)
+      showToast(t('Ингредиенты сохранены', 'Ingredientlar saqlandi', 'Ingredients saved'))
+    }} />}
+    {categoryDialog && <AdminDialog title={categoryDialog.action === 'add' ? addCategory : categoryDialog.action === 'edit' ? t('Редактировать категорию', 'Kategoriyani tahrirlash', 'Edit category') : `${remove} · ${categoryDialog.name}`} onClose={() => setCategoryDialog(null)}>
+      <form onSubmit={e => { e.preventDefault(); saveCategory() }}>
+        {categoryDialog.action === 'delete' ? <p>{deleteCategoryMessage}</p> : <div className="admin-form single"><label>{t('Название категории', 'Kategoriya nomi', 'Category name')}<input required value={categoryName} onChange={e => { setCategoryName(e.target.value); setCategoryError('') }} /></label></div>}
+        {categoryError && <div className="admin-error" role="alert">{categoryError}</div>}
+        <div className="admin-dialog-actions">
+          <button type="button" className="admin-button admin-danger" onClick={() => setCategoryDialog(null)}>{cancel}</button>
+          <button className={`admin-button ${categoryDialog.action === 'delete' ? 'admin-danger-solid' : 'admin-primary'}`} disabled={syncing || (categoryDialog.action !== 'delete' && !categoryName.trim())}>{categoryDialog.action === 'delete' ? remove : categoryDialog.action === 'add' ? addCategory : t('Сохранить', 'Saqlash', 'Save')}</button>
+        </div>
+      </form>
+    </AdminDialog>}
+    {removeItem && <AdminDialog title={`${remove} · ${removeItem.name}`} onClose={() => setRemoveItem(null)}>
+      <p>{t('Позиция будет удалена из меню.', 'Mahsulot menyudan o‘chiriladi.', 'This removes the item from the menu.')}</p>
+      <div className="admin-dialog-actions">
+        <button type="button" className="admin-button" onClick={() => setRemoveItem(null)}>{cancel}</button>
+        <button className="admin-button admin-danger-solid" onClick={() => {
+          const item = loadGoods().find(good => good.id === removeItem.id)
+          if (item) deleteMenuGoods([item])
+          setRemoveItem(null)
+        }}>{remove}</button>
+      </div>
+    </AdminDialog>}
+    {toast && <PosToast message={toast.message} tone={toast.tone} />}
+  </div>
 }

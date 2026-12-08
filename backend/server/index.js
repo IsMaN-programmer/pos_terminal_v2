@@ -4,7 +4,6 @@ import http from "node:http";
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "url";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import { execSync } from "node:child_process";
@@ -14,6 +13,9 @@ import { buildReceiptEscposJob, buildTextEscposJob, dotsWidthForPaper } from "./
 import { resolvePrintTarget } from "./printRouting.js";
 import { getConfig, setConfig, getTerminalName, getMainLanIp } from "./config.js";
 import { initNetwork, setMasterMode, listTerminals, kickTerminal, broadcastTerminals, broadcastToTerminals, getTerminalIp, requestPrinterLists } from "./network.js";
+import { kitchenScreenKey, tableOrdersKey, reconcileKitchenDeliveries, registerKitchenRoutes, saveKitchenTableOrders } from "./kitchen.js";
+import { closeAndArchiveZReport, registerZReportRoutes, zReportArchiveKey } from "./zReports.js";
+import { registerFiscalReceipt, withFiscalModule } from "./fiscalRegistration.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, "..", ".env") });
@@ -27,6 +29,9 @@ app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 const distPath = path.resolve(__dirname, "..", "..", "dist");
 app.use(express.static(distPath));
+app.get("/kitchen", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
+registerKitchenRoutes(app);
+registerZReportRoutes(app);
 
 // ---------- Network (master / slave) ----------
 
@@ -120,7 +125,9 @@ app.get("/api/data", (_req, res) => {
   try {
     const result = pool.query("SELECT key, value FROM data_store");
     const data = {};
-    for (const row of result.rows) data[row.key] = row.value;
+    for (const row of result.rows) {
+      if (row.key !== zReportArchiveKey) data[row.key] = row.value;
+    }
     res.json({ ok: true, data });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -130,6 +137,7 @@ app.get("/api/data", (_req, res) => {
 app.get("/api/data/:key", (req, res) => {
   const key = String(req.params.key || "");
   if (!DATA_KEY_RE.test(key)) return res.status(400).json({ ok: false, error: "Invalid key" });
+  if (key === zReportArchiveKey) return res.status(403).json({ ok: false });
   try {
     const result = pool.query("SELECT value FROM data_store WHERE key = $1", [key]);
     res.json({ ok: true, value: result.rows.length > 0 ? result.rows[0].value : null });
@@ -141,15 +149,23 @@ app.get("/api/data/:key", (req, res) => {
 app.put("/api/data/:key", (req, res) => {
   const key = String(req.params.key || "");
   if (!DATA_KEY_RE.test(key)) return res.status(400).json({ ok: false, error: "Invalid key" });
+  if (key === zReportArchiveKey || key === kitchenScreenKey) return res.status(403).json({ ok: false });
   const value = req.body?.value;
   if (value === undefined || value === null) return res.status(400).json({ ok: false, error: "value required" });
   try {
-    pool.query(
-      `INSERT INTO data_store (key, value, updated_at) VALUES ($1, $2, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = datetime('now')`,
-      [key, String(value)]
-    );
-    broadcastToTerminals("data:update", { key, value: String(value) });
+    const serialized = String(value);
+    let update;
+    if (key === tableOrdersKey) {
+      update = saveKitchenTableOrders(JSON.parse(serialized));
+    } else {
+      pool.query(
+        `INSERT INTO data_store (key, value, updated_at) VALUES ($1, $2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = datetime('now')`,
+        [key, serialized]
+      );
+      update = { key, value: serialized };
+    }
+    broadcastToTerminals("data:update", update);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -159,6 +175,7 @@ app.put("/api/data/:key", (req, res) => {
 app.delete("/api/data/:key", (req, res) => {
   const key = String(req.params.key || "");
   if (!DATA_KEY_RE.test(key)) return res.status(400).json({ ok: false, error: "Invalid key" });
+  if (key === zReportArchiveKey || key === kitchenScreenKey) return res.status(403).json({ ok: false });
   try {
     pool.query("DELETE FROM data_store WHERE key = $1", [key]);
     broadcastToTerminals("data:update", { key, value: null });
@@ -170,7 +187,11 @@ app.delete("/api/data/:key", (req, res) => {
 
 app.delete("/api/data", (_req, res) => {
   try {
-    pool.query("DELETE FROM data_store");
+    pool.transaction(() => {
+      pool.query("DELETE FROM data_store");
+      pool.query("DELETE FROM kitchen_tickets");
+      pool.query("DELETE FROM kitchen_shift_closures");
+    });
     broadcastToTerminals("data:cleared", {});
     res.json({ ok: true });
   } catch (err) {
@@ -224,7 +245,13 @@ app.all("/api/fiscal-drive-proxy/*", async (req, res) => {
     const opts = { method: "POST", headers, body: body || undefined };
 
     const targetUrl = `http://127.0.0.1:3449/${proxyPath}${queryStr}`;
-    const fdRes = await fetch(targetUrl, opts);
+    const fiscalOperation = /^FiscalDrive\/(ZReport\/Open|ZReport\/Close|State\/Sync)\/([^/]+)$/.exec(proxyPath);
+    const send = () => fetch(targetUrl, opts);
+    const fdRes = fiscalOperation ? await withFiscalModule(decodeURIComponent(fiscalOperation[2]), () =>
+      fiscalOperation[1] === 'ZReport/Close'
+        ? closeAndArchiveZReport(decodeURIComponent(fiscalOperation[2]), raw?.DateTime ?? raw?.dateTime, send)
+        : send()
+    ) : await send();
     const text = await fdRes.text();
     try { res.status(fdRes.status).json(JSON.parse(text)); }
     catch { res.status(fdRes.status).send(text); }
@@ -311,166 +338,37 @@ app.all("/api/marking-proxy/*", async (req, res) => {
 app.post("/api/fiscal-register-receipt/:factoryId", async (req, res) => {
   const { factoryId } = req.params;
   const receipt = req.body;
-  if (!factoryId || !receipt) {
-    return res.status(400).json({ error: "factoryId and receipt body required" });
+  if (!factoryId || !Array.isArray(receipt?.Items) || !receipt.Items.length) {
+    return res.status(400).json({ error: "factoryId and receipt items required" });
   }
+
+  const attempts = {
+    get(receiptId) {
+      const row = pool.query("SELECT attempt FROM fiscal_receipt_attempts WHERE factory_id = $1 AND receipt_id = $2",
+        [factoryId, receiptId]).rows[0];
+      return row ? JSON.parse(row.attempt) : undefined;
+    },
+    save(receiptId, attempt) {
+      pool.query(
+        `INSERT INTO fiscal_receipt_attempts (factory_id, receipt_id, attempt) VALUES ($1, $2, $3)
+         ON CONFLICT(factory_id, receipt_id) DO UPDATE SET attempt = EXCLUDED.attempt`,
+        [factoryId, receiptId, JSON.stringify(attempt)],
+      );
+      pool.persist();
+    },
+    remove(receiptId) {
+      pool.query("DELETE FROM fiscal_receipt_attempts WHERE factory_id = $1 AND receipt_id = $2", [factoryId, receiptId]);
+      pool.persist();
+    },
+  };
   try {
-    // Strip internal fields (underscore-prefixed) before sending to FD service
-    const fdReceipt = { ...receipt };
-    for (const key of Object.keys(fdReceipt)) {
-      if (key.startsWith('_')) delete fdReceipt[key];
-    }
-    if (!fdReceipt.PaymentType) {
-      fdReceipt.PaymentType = Number(fdReceipt.ReceivedCash) > 0 && Number(fdReceipt.ReceivedCard) > 0 ? 4 : Number(fdReceipt.ReceivedCash) > 0 ? 1 : 2;
-    }
-    // Helper to format a Date as "YYYY-MM-DD HH:mm:ss"
-    const fmtDt = (d) => {
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    };
-    // Compute a safe timestamp for FD operations (fallback Date.now+5min)
-    const fmNow = () => {
-      const d = new Date();
-      d.setMinutes(d.getMinutes() + 5);
-      return fmtDt(d);
-    };
-    const openShift = async (dt) => {
-      try {
-        await fetch(`http://127.0.0.1:3449/FiscalDrive/ZReport/Open/${factoryId}?DateTime=${encodeURIComponent(dt || fmNow())}`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
-        });
-      } catch (_) {}
-    };
-    // Ensure the shift is open before registering
-    let shiftOpenTime = "";
-    try {
-      const zInfoRes = await fetch(`http://127.0.0.1:3449/FiscalDrive/ZReport/Info/${factoryId}`, {
-        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "Index=0"
-      });
-      if (zInfoRes.ok) {
-        const zi = await zInfoRes.json().catch(() => ({}));
-        const zd = zi?.data && typeof zi.data === 'object' ? zi.data : zi;
-        shiftOpenTime = zd.OpenTime || zd.openTime || zd.opentime || zd.LastOpenTime || zd.lastOpenTime || zd.lastopentime || "";
-        if (!shiftOpenTime) {
-          await openShift(fmNow());
-        }
-      } else {
-        await openShift(fmNow());
-      }
-    } catch (_) {}
-    // Read the FM's last operation time
-    let lastOp = "";
-    try {
-      const infoRes = await fetch(`http://127.0.0.1:3449/FiscalDrive/FiscalMemory/Info/${factoryId}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
-      });
-      if (infoRes.ok) {
-        const info = await infoRes.json();
-        lastOp = info?.LastOperationTime || info?.lastOperationTime || "";
-      }
-    } catch (_) {}
-    // Receipt time must be after the FM clock and after all known FD times
-    const refs = [new Date(Date.now() + 300000)];
-    for (const t of [fdReceipt.Time, lastOp, shiftOpenTime]) {
-      if (!t) continue;
-      const parsed = new Date(String(t).replace(" ", "T"));
-      if (!isNaN(parsed.getTime())) refs.push(parsed);
-    }
-    const safeBase = new Date(Math.max(...refs.map(r => r.getTime())));
-    safeBase.setSeconds(safeBase.getSeconds() + 30);
-    fdReceipt.Time = fmtDt(safeBase);
-    let txidText = "";
-    const doGetTXID = async () => {
-      const txidRes = await fetch(`http://127.0.0.1:3449/FiscalDrive/Receipt/GetTXID/${factoryId}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fdReceipt)
-      });
-      if (!txidRes.ok) throw new Error(`GetTXID failed: ${txidRes.status} ${await txidRes.text().catch(() => "")}`);
-      const raw = await txidRes.text();
-      // Try to parse as JSON (e.g. {"TXID":123}), fall back to plain text number
-      try {
-        const parsed = JSON.parse(raw);
-        return String(parsed.TXID || parsed.txId || parsed.data || parsed);
-      } catch {
-        return raw.trim();
-      }
-    };
-    try {
-      txidText = await doGetTXID();
-    } catch (e) {
-      // Shift likely not open — try opening it, then retry GetTXID
-      await openShift(fdReceipt.Time);
-      txidText = await doGetTXID();
-    }
-    const txIdVal = parseInt(txidText, 10);
-    if (isNaN(txIdVal)) throw new Error(`Invalid TXID: ${txidText}`);
-
-    const registerTXID = async () => {
-      const r = await fetch(`http://127.0.0.1:3449/FiscalDrive/Receipt/RegisterTXID/${factoryId}`, {
-        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `TXID=${txIdVal}`
-      });
-      if (!r.ok) {
-        const errText = await r.text().catch(() => "");
-        throw new Error(`RegisterTXID failed: ${r.status} ${errText}`);
-      }
-      return r;
-    };
-    let registerRes;
-    try {
-      registerRes = await registerTXID();
-    } catch (e) {
-      // Shift likely already closed — open it with a time just before the
-      // receipt time (receipt must be later than the shift open), then retry
-      try {
-        const d = new Date(fdReceipt.Time.replace(" ", "T"));
-        d.setSeconds(d.getSeconds() - 5);
-        await openShift(fmtDt(d));
-      } catch (_) {}
-      registerRes = await registerTXID();
-    }
-    const registerData = await registerRes.json();
-
-    const tid = registerData?.TerminalID || "";
-    const seq = registerData?.ReceiptSeq || 0;
-    const sign = registerData?.FiscalSign || "";
-    const dt = registerData?.DateTime || "";
-    const qrCodeUrl = registerData?.QRCodeURL || (tid ? `https://ofd.soliq.uz/check?t=${tid}&r=${seq}&c=${dt.replace(/[^0-9]/g, "")}&s=${sign}` : "");
-    const cashSum = (receipt.Items || []).reduce((s, it) => s + (it.Price || 0), 0);
-    const receiptId = receipt._receiptId || `FM-${seq}-${Date.now()}`;
-    const locId = crypto.randomUUID();
-
-    // Sync receipts and full files to OFD
-    (async () => {
-      try {
-        await fetch(`http://127.0.0.1:3449/DataBase/Files/Sync/FullReceipts/${factoryId}`, {
-          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "ItemsCount=32"
-        });
-        await fetch(`http://127.0.0.1:3449/DataBase/Files/Sync/Receipts/${factoryId}`, {
-          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "ItemsCount=32"
-        });
-        await fetch(`http://127.0.0.1:3449/FiscalDrive/State/Sync/${factoryId}`, {
-          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }
-        });
-      } catch (e) {
-        console.error("OFD sync error:", e.message);
-      }
-    })();
-
-    res.json({
-      fiscalSign: sign,
-      qrCodeUrl,
-      receiptNumber: seq,
-      receiptSeq: seq,
-      receiptId,
-      locId,
-      txId: txIdVal,
-      terminalId: tid,
-      dateTime: dt,
-    });
-  } catch (e) {
-    console.error("Fiscal registration error:", e.message);
-    res.status(502).json({ error: "Fiscal registration failed", message: e.message });
+    res.json(await withFiscalModule(factoryId, () => registerFiscalReceipt(factoryId, receipt, attempts)));
+  } catch (error) {
+    console.error("Fiscal registration error:", error.message);
+    res.status(502).json({ error: "Fiscal registration failed", code: error.code, message: error.message });
   }
 });
+
 
 app.get("/api/fiscal-receipt-history", async (req, res) => {
   const auth = req.headers.authorization || "";
@@ -760,13 +658,15 @@ app.post("/api/print-image", async (req, res) => {
 
 async function startServer() {
   await initDb();
+  reconcileKitchenDeliveries();
   const server = http.createServer(app);
   initNetwork(server);
   const cfg = getConfig();
   setMasterMode(cfg.role === 'master');
   server.listen(PORT, () => {
-    console.log(`===== POS Terminal v2 =====`);
+    console.log(`===== POS Terminal Kassa =====`);
     console.log(`API:   http://localhost:${PORT}`);
+    console.log(`Backend: ${fileURLToPath(import.meta.url)}`);
     console.log(`Role:  ${cfg.role}`);
     console.log(`IP:    ${getMainLanIp()}`);
     console.log(`Press Ctrl+C to stop`);

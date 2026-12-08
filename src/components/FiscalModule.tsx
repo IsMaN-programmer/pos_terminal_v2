@@ -1,14 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { dataStore } from '../services/dataStore'
 import { useNetworkStore } from '../services/networkSocket'
-import { fiscalDriveApi, runFullOfdSync } from '../services/fiscalDriveApi'
-import { onFiscalUsbChange } from '../services/fiscalNative'
+import { fiscalDriveApi, registerDesktopReceipt, runFullOfdSync } from '../services/fiscalDriveApi'
+import { onFiscalUsbChange, registerNativeReceipt } from '../services/fiscalNative'
+import { nextFiscalTime } from '../../backend/server/fiscalClock.js'
 import { tr, useT, locale } from '../i18n'
 import { buildCabinetReceiptPayload, queueCabinetReceipt, sendCabinetReceipt } from '../services/receiptSync'
 import { isNativeMobile } from '../services/capacitor'
 import { fmUserMessage } from '../utils/fmErrors'
 import { checkFmChanged, type FmChangeInfo } from '../services/fmGuard'
-import usbIcon from '../assets/icons/usb.png'
+import PosNavIcon from './PosNavIcon'
+import PosToast, { type ToastTone } from './PosToast'
 
 const FM_LIST_KEY = 'pos_v2_fm_list'
 const SHIFT_OPEN_KEY = 'pos_v2_shift_open'
@@ -90,48 +92,19 @@ function saveQueue(q: UnsentItem[]) {
   dataStore.setItem(QUEUE_KEY, JSON.stringify(q))
 }
 
-function fdShiftOpenTime(t: string): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const d = new Date(t.replace(' ', 'T'))
-  d.setSeconds(d.getSeconds() - 5)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
 function fmtLocal(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-async function fdSafeTimeFromFm(factoryId: string, t?: string): Promise<string> {
-  const refs: number[] = []
-  const nowRef = new Date()
-  nowRef.setMinutes(nowRef.getMinutes() + 5)
-  refs.push(nowRef.getTime())
-  if (t) {
-    const p = new Date(t.replace(' ', 'T'))
-    if (!isNaN(p.getTime())) refs.push(p.getTime())
-  }
-  try {
-    const info = await fiscalDriveApi.getFiscalMemoryInfo(factoryId)
-    const i = info?.data || info || {}
-    const lastOp = i.LastOperationTime || i.lastOperationTime || ''
-    if (lastOp) {
-      const p = new Date(lastOp.replace(' ', 'T'))
-      if (!isNaN(p.getTime())) refs.push(p.getTime())
-    }
-  } catch {}
-  try {
-    const z = await fiscalDriveApi.getZReportInfo(factoryId, 0)
-    const zd = z?.data && typeof z.data === 'object' ? z.data : z
-    const openT = zd.OpenTime || zd.openTime || zd.opentime || zd.LastOpenTime || zd.lastOpenTime || zd.lastopentime || ''
-    if (openT) {
-      const p = new Date(openT.replace(' ', 'T'))
-      if (!isNaN(p.getTime())) refs.push(p.getTime())
-    }
-  } catch {}
-  const base = new Date(Math.max(...refs))
-  base.setSeconds(base.getSeconds() + 30)
-  return fmtLocal(base)
+async function fdSafeTimeFromFm(factoryId: string): Promise<string> {
+  const info = await fiscalDriveApi.getFiscalMemoryInfo(factoryId).catch(() => null)
+  const memory = info?.data || info || {}
+  const report = await fiscalDriveApi.getZReportInfo(factoryId, 0).catch(() => null)
+  const shift = report?.data || report || {}
+  return nextFiscalTime(Date.now(), memory.LastOperationTime ?? memory.lastOperationTime,
+    shift.OpenTime ?? shift.openTime ?? shift.LastOpenTime ?? shift.lastOpenTime,
+    shift.CloseTime ?? shift.closeTime)
 }
 
 function loadShiftOpen(): boolean {
@@ -170,12 +143,14 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [toast, setToast] = useState('')
+  const [toastTone, setToastTone] = useState<ToastTone>('error')
   const [generatingPdf, setGeneratingPdf] = useState(false)
   const infoSectionRef = useRef<HTMLDivElement>(null)
   const t = useT()
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, tone: ToastTone = 'error') => {
     setToast(msg)
+    setToastTone(tone)
     setTimeout(() => setToast(''), 3000)
   }, [])
 
@@ -299,7 +274,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
         }
         await fiscalDriveApi.openZReport(factoryId, await fdSafeTimeFromFm(factoryId))
       }
-      showToast(tr('Смена открыта', 'Smena ochiq', 'Shift is open'))
+      showToast(tr('Смена открыта', 'Smena ochiq', 'Shift is open'), 'success')
       await fetchShiftInfo(factoryId)
     } catch (e: any) {
       const friendly = fmUserMessage(e)
@@ -322,7 +297,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
       showToast(tr('Сначала отправьте неотправленные чеки', 'Avval yuborilmagan cheklarni yuboring', 'Please send unsent receipts first'))
       return
     }
-    if (shiftOpen && (!shiftInfo || !shiftInfo.totalSaleCount)) {
+    if (shiftOpen && (!shiftInfo || !(shiftInfo.totalSaleCount || shiftInfo.totalRefundCount))) {
       showToast(tr('Нет зарегистрированных чеков за смену', 'Smenada ro\'yxatga olingan cheklar yo\'q', 'No registered receipts for the shift'))
       return
     }
@@ -332,11 +307,11 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
       const closeTime = await fdSafeTimeFromFm(factoryId)
       await fiscalDriveApi.closeZReport(factoryId, closeTime)
       rememberCloseTime(factoryId, closeTime)
-      showToast(tr('Смена закрыта', 'Smena yopiq', 'Shift is closed'))
+      showToast(tr('Смена закрыта', 'Smena yopiq', 'Shift is closed'), 'success')
       doSetShiftOpen(false)
       doSetShiftInfo(null)
     } catch (e: any) {
-      setError(tr(`Не удалось закрыть смену: ${e.message || 'ошибка'}`, `Smenani yopishning imkoni bo\'lmadi: ${e.message || 'xato'}`))
+      setError(tr(`Не удалось закрыть смену: ${e.message || 'ошибка'}`, `Smenani yopishning imkoni bo\'lmadi: ${e.message || 'xato'}`, `Failed to close shift: ${e.message || 'error'}`))
     }
     setLoading(false)
   }, [factoryId, unsentItems, shiftOpen, shiftInfo, showToast, doSetShiftInfo, doSetShiftOpen, rememberCloseTime])
@@ -350,30 +325,13 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
     // 1. Process local pending queue
     for (const item of pending) {
       try {
-        const receipt: any = { Time: await fdSafeTimeFromFm(factoryId, item.receipt?.Time) }
-        for (const [k, v] of Object.entries(item.receipt || {})) {
-          if (!k.startsWith('_') && k !== 'Time') receipt[k] = v
-        }
-        if (isNativeMobile()) receipt._receiptId = item.receipt?._receiptId || item.id
+        const receipt = { ...item.receipt, _receiptId: item.receipt?._receiptId || item.id }
         const curTin = (dataStore.getItem('pos_v2_company_tin') || dataStore.getItem('pos_v2_company_stir') || '').trim()
         if (/^\d{9}$/.test(curTin)) {
           receipt.ExtraInfo = { ...(receipt.ExtraInfo || {}), TIN: curTin }
         }
-        const txData = await fiscalDriveApi.getReceiptTXID(factoryId, receipt)
-        const txRaw = txData && typeof txData === 'object'
-          ? (txData?.data ?? txData?.txId ?? txData?.TXID ?? JSON.stringify(txData))
-          : txData
-        const txIdStr = String(txRaw ?? '').trim()
-        const txIdNum = parseInt(txIdStr, 10)
-        if (!txIdStr || isNaN(txIdNum)) throw new Error('No TXID')
-        let registerData: any
-        try {
-          registerData = await fiscalDriveApi.registerReceiptTXID(factoryId, txIdNum)
-        } catch {
-          await fiscalDriveApi.openZReport(factoryId, fdShiftOpenTime(receipt.Time))
-          registerData = await fiscalDriveApi.registerReceiptTXID(factoryId, txIdNum)
-        }
-        const cabinetPayload = buildCabinetReceiptPayload(item.receipt, registerData, factoryId, txIdNum)
+        const registerData = isNativeMobile() ? await registerNativeReceipt(receipt) : await registerDesktopReceipt(factoryId, receipt)
+        const cabinetPayload = buildCabinetReceiptPayload(receipt, registerData, factoryId, registerData.txId)
         try {
           await sendCabinetReceipt(cabinetPayload)
         } catch (cabinetError) {
@@ -425,7 +383,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
     }
 
     // 2. Run full batch OFD sync pipeline via Swagger API endpoints
-    showToast(tr('Синхронизация данных с ОФД...', 'OFD bilan ma\'lumotlar sinxronlashmoqda...', 'Syncing data with OFD...'))
+    showToast(tr('Синхронизация данных с ОФД...', 'OFD bilan ma\'lumotlar sinxronlashmoqda...', 'Syncing data with OFD...'), 'success')
     let syncRes: Awaited<ReturnType<typeof runFullOfdSync>>
     try {
       syncRes = await runFullOfdSync(factoryId)
@@ -440,7 +398,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
 
     const remaining = syncRes.totalRemaining ?? 0
     if (remaining === 0) {
-      showToast(tr('Все чеки успешно отправлены в ОФД!', 'Barcha cheklar OFDga muvaffaqiyatli yuborildi!', 'All receipts successfully sent to OFD!'))
+      showToast(tr('Все чеки успешно отправлены в ОФД!', 'Barcha cheklar OFDga muvaffaqiyatli yuborildi!', 'All receipts successfully sent to OFD!'), 'success')
       try {
         const historyRaw = dataStore.getItem('pos_v2_history')
         if (historyRaw) {
@@ -560,7 +518,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
     <div className="screen fiscal-module-screen">
       <div className="screen-header">
         <h1 className="screen-title">
-          <img src={usbIcon} alt="" width={24} height={24} style={{ objectFit: 'contain', transform: 'rotate(-45deg)', flexShrink: 0 }} />
+          <PosNavIcon name="fiscal" />
           {t('Фискальный модуль', 'Fiskal modul', 'Fiscal module')}
         </h1>
       </div>
@@ -645,7 +603,7 @@ export default function FiscalModule({ onFmModuleChanged }: { onFmModuleChanged?
 
 
 
-      {toast && <div className="toast-overlay"><div className="toast-msg">{toast}</div></div>}
+      {toast && <PosToast message={toast} tone={toastTone} />}
     </div>
   )
 }

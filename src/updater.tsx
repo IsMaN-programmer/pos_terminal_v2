@@ -234,7 +234,7 @@ export function DesktopAutoUpdate() {
   return null
 }
 
-export function UpdateButton() {
+export function UpdateButton({ icon = refreshIcon, inProfile = false }: { icon?: string; inProfile?: boolean } = {}) {
   const { state, openInfo } = useUpdater()
   const t = useT()
   const inElectron = !!window.electronAPI
@@ -242,12 +242,12 @@ export function UpdateButton() {
   const hasUpdate = state.status === 'available' && !state.isRequired
   return (
     <button
-      className={`sidebar-btn sidebar-update-btn${hasUpdate ? ' has-update' : ''}`}
+      className={`${inProfile ? 'pos-profile-update' : 'sidebar-btn sidebar-update-btn'}${hasUpdate ? ' has-update' : ''}`}
       onClick={() => { if (inElectron) openInfo() }}
       title={downloading ? t('Загрузка обновления...', 'Yangilanish yuklanmoqda...', 'Downloading update...') : t('Обновление', 'Yangilanish', 'Update')}
     >
       <span className="sidebar-icon updater-sidebar-icon">
-        <img src={refreshIcon} alt="" className="sidebar-nav-img" />
+        <img src={icon} alt="" className="sidebar-nav-img" />
         {inElectron && downloading && <span className="update-spinner-small" />}
         {inElectron && hasUpdate && <span className="updater-dot" />}
       </span>

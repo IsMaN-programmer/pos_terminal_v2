@@ -27,6 +27,7 @@ export interface MenuItem {
   goodsId?: number
   draft?: boolean
   draftLiters?: number
+  available?: boolean
 }
 
 export interface DishBinding {
@@ -43,7 +44,11 @@ export interface OrderItem {
   total: number
   comment?: string
   markCodes?: string[]
+  draftContainerVersion?: number
+  draftMarkPaid?: boolean
   dishBindings?: DishBinding[]
+  modifierMode?: 'general' | 'dish'
+  savedDishBindings?: DishBinding[]
   printerId?: string
 }
 export interface Order {
@@ -67,6 +72,18 @@ export interface TableOrderData {
   openTime?: string
   waiterId?: number
   waiterName?: string
+  cashierId?: number
+  kitchenOrderId?: string
+  deliveredQuantities?: Record<number, number>
+  kitchenDeliveredQuantities?: Record<number, number>
+  billOrderNum?: number
+  billPrintedAt?: string
+  fiscalCheckout?: FiscalCheckoutReference
+}
+
+export interface FiscalCheckoutReference {
+  receiptId: string
+  orderNum: number
 }
 
 export interface TableBookingData {
@@ -90,6 +107,33 @@ export interface KitchenItem {
   printerId?: string
 }
 
+export type KitchenTicketStatus = 'sent' | 'preparing' | 'ready'
+
+export interface KitchenTicketItem {
+  id: number
+  menuItemId?: number
+  printerId?: string
+  name: string
+  quantity: number
+  comment?: string
+  sub?: boolean
+}
+
+export interface KitchenTicket {
+  id: string
+  orderId: string
+  tableName: string
+  zone: string
+  orderNumber?: number
+  comment: string
+  tags: string[]
+  modifiers: string[]
+  items: KitchenTicketItem[]
+  status: KitchenTicketStatus
+  createdAt: string
+  sender?: { id: number; name: string; role: 'waiter' | 'cashier' }
+}
+
 export interface ServiceCall {
   id: number
   type: string
@@ -109,6 +153,8 @@ export interface StaffMember {
   staffId?: string
   rating?: number
 }
+
+export type TerminalStaff = Pick<StaffMember, 'id' | 'name' | 'pin' | 'role'> & { phone?: string }
 
 export interface ShiftInfo {
   startTime: string
@@ -130,11 +176,11 @@ export type Screen =
   | 'menu'
   | 'order'
   | 'kitchen'
+  | 'kitchen_display'
   | 'orders'
   | 'history'
   | 'payment'
   | 'cashier_payment'
-  | 'check_receipt'
   | 'profile'
   | 'admin_dashboard'
   | 'admin_branches'
@@ -142,16 +188,15 @@ export type Screen =
   | 'admin_roles'
   | 'admin_history'
   | 'admin_menu'
-  | 'admin_stock'
   | 'admin_ingredients'
   | 'admin_settings'
   | 'admin_modifiers'
-  | 'admin_reports'
   | 'admin_shift'
   | 'admin_support'
   | 'admin_usage'
   | 'admin_salary'
   | 'fiscal_module'
+  | 'z_reports'
 
 export interface HistoryEntry {
   id: string
@@ -169,6 +214,9 @@ export interface HistoryEntry {
   uzqrPayId?: string
   createdByRole?: string
   createdByName?: string
+  createdById?: number
+  waiterId?: number
+  waiterName?: string
   guestCount?: number
   shiftNumber?: string
   items?: { id: number; name: string; quantity: number; unitPrice: number; total: number; mxik?: string; photo?: string; markCodes?: string[]; goodsId?: number; vatPercent?: number; vatSum?: number }[]

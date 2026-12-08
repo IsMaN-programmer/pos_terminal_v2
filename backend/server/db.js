@@ -19,7 +19,9 @@ function saveDb() {
   try {
     const data = db.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(DB_PATH, buffer);
+    const temporaryPath = `${DB_PATH}.tmp`;
+    fs.writeFileSync(temporaryPath, buffer);
+    fs.renameSync(temporaryPath, DB_PATH);
   } catch (err) {
     console.error('[DB] Save error:', err.message);
   }
@@ -34,6 +36,22 @@ function scheduleSave() {
 }
 
 const pool = {
+  transaction(action) {
+    db.run('BEGIN');
+    try {
+      const result = action();
+      db.run('COMMIT');
+      return result;
+    } catch (error) {
+      db.run('ROLLBACK');
+      throw error;
+    }
+  },
+  persist() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    saveDb();
+  },
   query(sql, params = []) {
     try {
       sql = sql.replace(/\$(\d+)/g, () => '?');
@@ -136,7 +154,44 @@ const MIGRATIONS = [
         updated_at TEXT DEFAULT (datetime('now'))
       )`);
     }
-  }
+  },
+  {
+    name: 'kitchen_tickets',
+    up: (db) => {
+      db.run(`CREATE TABLE IF NOT EXISTS kitchen_tickets (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'sent',
+        created_at TEXT NOT NULL,
+        details TEXT NOT NULL,
+        UNIQUE (order_id, sequence)
+      )`);
+    }
+  },
+  {
+    name: 'fiscal_receipt_attempts',
+    up: (db) => {
+      db.run(`CREATE TABLE IF NOT EXISTS fiscal_receipt_attempts (
+        factory_id TEXT NOT NULL,
+        receipt_id TEXT NOT NULL,
+        attempt TEXT NOT NULL,
+        PRIMARY KEY (factory_id, receipt_id)
+      )`);
+    }
+  },
+  {
+    name: 'archive_kitchen_tickets',
+    up: (db) => {
+      db.run('ALTER TABLE kitchen_tickets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+      db.run(`CREATE TABLE IF NOT EXISTS kitchen_shift_closures (
+        shift_id TEXT NOT NULL,
+        staff_id INTEGER NOT NULL,
+        opened_at TEXT NOT NULL,
+        PRIMARY KEY (shift_id, staff_id, opened_at)
+      )`);
+    }
+  },
 ];
 
 export async function initDb() {

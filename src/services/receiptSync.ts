@@ -2,6 +2,7 @@ import { dataStore } from './dataStore'
 import { isNativeMobile } from './capacitor'
 import { cabinetFetch } from './cabinetTransport'
 import type { HistoryEntry } from '../data/types'
+import { tr } from '../i18n'
 
 const RECEIPT_SYNC_QUEUE_KEY = 'pos_v2_receipt_sync_queue'
 
@@ -86,9 +87,10 @@ export interface CabinetReceiptItem {
   vatSum: number
   vatPercent?: number
   mxikCode: string
+  markCodes?: string[]
 }
 
-function newUuid(): string {
+export function newUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
     const random = Math.floor(Math.random() * 16)
@@ -278,14 +280,13 @@ export async function flushCabinetReceiptQueue(): Promise<{ sent: number; failed
   return { sent, failed: remaining.length, lastError: remaining.length ? remaining[remaining.length - 1].lastError : undefined }
 }
 
-function extractReceipts(body: any): any[] {
+function extractReceipts(body: any): any[] | undefined {
   if (Array.isArray(body)) return body
   const data = body?.data
   if (Array.isArray(data)) return data
-  for (const value of [data?.content, data?.items, data?.list, data?.rows, body?.content, body?.items]) {
+  for (const value of [data?.content, data?.items, data?.list, data?.rows, body?.content, body?.items, body?.list, body?.rows]) {
     if (Array.isArray(value)) return value
   }
-  return []
 }
 
 function extractReceiptItems(body: any): any[] {
@@ -336,6 +337,7 @@ export async function fetchCabinetReceiptItems(locId: string): Promise<CabinetRe
     vatSum: moneyFromCabinet(item.vatSum),
     vatPercent: receiptItemVatPercent(item),
     mxikCode: String(item.mxikCode ?? item.spic ?? ''),
+    markCodes: Array.isArray(item.labels) ? item.labels.map(String) : item.label ? [String(item.label)] : undefined,
   }))
 }
 
@@ -343,17 +345,28 @@ export async function fetchCabinetReceiptHistory(): Promise<HistoryEntry[]> {
   const token = (dataStore.getItem('pos_v2_cabinet_token') || '').trim()
   const companyId = numberValue(dataStore.getItem('pos_v2_cabinet_company_id'))
   const cashId = numberValue(dataStore.getItem('pos_v2_cabinet_cash_id'))
-  if (!token || !companyId) throw new Error('Не выполнен вход в кабинет')
-  const params = new URLSearchParams({ companyId: String(companyId), page: '0', size: '1000' })
+  if (!token || !companyId) throw new Error(tr('Войдите в кабинет, чтобы загрузить чеки', 'Cheklarni yuklash uchun kabinetga kiring', 'Sign in to Cabinet to load receipts'))
+  const params = new URLSearchParams({ companyId: String(companyId), size: '1000' })
   if (cashId) params.set('cashId', String(cashId))
-  const response = await fetch(`/api/fiscal-receipt-history?${params}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  })
-  const text = await response.text()
-  let body: any = null
-  try { body = text ? JSON.parse(text) : null } catch {}
-  if (!response.ok) throw new Error(String(body?.message ?? body?.reason ?? text ?? `HTTP ${response.status}`).slice(0, 300))
-  return extractReceipts(body).map((receipt: any, index: number): HistoryEntry => {
+  const receipts: any[] = []
+  for (let page = 0; ; page++) {
+    params.set('page', String(page))
+    const response = await fetch(`/api/fiscal-receipt-history?${params}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
+    })
+    if (response.status === 204) break
+    const body = await response.json().catch(() => null)
+    if (!response.ok || body?.success === false || body?.ok === false) {
+      throw new Error(String(body?.message || body?.reason || `Cabinet API · HTTP ${response.status}`).slice(0, 300))
+    }
+    const entries = extractReceipts(body)
+    if (!entries) throw new Error(tr('Кабинет вернул неожиданный формат списка чеков', 'Kabinet chek ro‘yxatini kutilmagan formatda yubordi', 'Cabinet returned an unexpected receipt list format'))
+    receipts.push(...entries)
+    const pagination = body.data && !Array.isArray(body.data) ? body.data : body
+    const totalPages = Number(pagination.totalPages ?? body.totalPages)
+    if (!entries.length || !(page + 1 < totalPages)) break
+  }
+  return receipts.map((receipt: any, index: number): HistoryEntry => {
     const products = Array.isArray(receipt.products ?? receipt.items) ? (receipt.products ?? receipt.items) : []
     const total = numberValue(receipt.paidSum ?? receipt.totalPay ?? receipt.totalSum)
     const cash = numberValue(receipt.cashSum ?? receipt.cashPay ?? receipt.cash)
@@ -398,4 +411,51 @@ export async function fetchCabinetReceiptHistory(): Promise<HistoryEntry[]> {
       factoryId: String(receipt.licenseId ?? receipt.license ?? ''),
     }
   })
+}
+
+let historySync: Promise<number> | null = null
+
+export function syncCabinetReceiptHistory(): Promise<number> {
+  if (historySync) return historySync
+  historySync = fetchCabinetReceiptHistory().then(remote => {
+    const local: HistoryEntry[] = JSON.parse(dataStore.getItem('pos_v2_history') || '[]')
+    let imported = 0
+    for (const receipt of remote) {
+      const index = local.findIndex(entry => entry.id === receipt.id
+        || (!!receipt.cabinetReceiptId && entry.cabinetReceiptId === receipt.cabinetReceiptId)
+        || (!!receipt.fiscalSign && entry.fiscalSign === receipt.fiscalSign
+          && (!receipt.terminalId || !entry.terminalId || entry.terminalId === receipt.terminalId))
+        || (!!receipt.terminalId && !!receipt.receiptSeq
+          && entry.terminalId === receipt.terminalId && entry.receiptSeq === receipt.receiptSeq))
+      if (index < 0) {
+        local.push(receipt)
+        imported++
+        continue
+      }
+      const current = local[index]
+      local[index] = {
+        ...receipt,
+        ...current,
+        status: current.status === 'sent' ? receipt.status : current.status,
+        items: current.items?.length ? current.items : receipt.items,
+        itemCount: current.itemCount || receipt.itemCount,
+        createdByName: current.createdByName || receipt.createdByName,
+        cabinetReceiptId: current.cabinetReceiptId || receipt.cabinetReceiptId,
+        cabinetLocId: receipt.cabinetLocId || current.cabinetLocId,
+        fiscalSign: current.fiscalSign || receipt.fiscalSign,
+        qrCodeUrl: current.qrCodeUrl || receipt.qrCodeUrl,
+        terminalId: current.terminalId || receipt.terminalId,
+        receiptSeq: current.receiptSeq || receipt.receiptSeq,
+        ofdStatus: receipt.ofdStatus || current.ofdStatus,
+      }
+    }
+    const sortKey = (entry: HistoryEntry) => {
+      const [date, time = ''] = entry.timestamp.split(' ')
+      return `${date.includes('.') ? date.split('.').reverse().map(part => part.padStart(2, '0')).join('-') : date} ${time}`
+    }
+    local.sort((a, b) => sortKey(b).localeCompare(sortKey(a)))
+    dataStore.setItem('pos_v2_history', JSON.stringify(local))
+    return imported
+  }).finally(() => { historySync = null })
+  return historySync
 }

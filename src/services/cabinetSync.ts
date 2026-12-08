@@ -85,6 +85,13 @@ export function getCabinetContext(): CabinetContext | null {
   return { token, companyId, cashId }
 }
 
+export function assertCabinetContext(ctx: CabinetContext) {
+  const current = getCabinetContext()
+  if (current?.token !== ctx.token || current.companyId !== ctx.companyId || current.cashId !== ctx.cashId) {
+    throw new Error('cabinet_context_changed')
+  }
+}
+
 export function loadCatalogMapping(): CatalogMapping[] {
   try {
     const raw = dataStore.getItem('pos_v2_cabinet_catalogs')
@@ -132,58 +139,66 @@ async function request(path: string, init: RequestInit = {}, context?: CabinetCo
   }
 }
 
-function extractList(body: any): any[] {
-  const data = body?.data
-  if (Array.isArray(data)) return data
-  return []
+function pageCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return
+  const count = Number(value)
+  if (Number.isSafeInteger(count) && count >= 0) return count
 }
 
-function extractPaging(body: any): { items: any[]; total: number } {
-  const data = body?.data
-  if (!data || typeof data !== 'object') return { items: [], total: 0 }
-  const items = [data.content, data.items, data.list, data.data, data.rows].find(Array.isArray) || []
-  const total = Number(data.totalElements ?? data.totalCount ?? data.total ?? data.recordsTotal ?? items.length)
-  return { items, total: isNaN(total) ? items.length : total }
+async function fetchCompanyList(endpoint: 'company-catalogs' | 'company-products', ctx: CabinetContext): Promise<any[]> {
+  const base = `/desktop/${endpoint}?companyId=${ctx.companyId}&cashId=${ctx.cashId}`
+  let size = endpoint === 'company-products' ? 1000 : undefined
+  const rows = new Map<number, any>()
+  for (let page = 0; page < 100; page++) {
+    assertCabinetContext(ctx)
+    const body = await request(size ? `${base}&page=${page}&size=${size}` : base, {}, ctx)
+    if (body?.success === false) throw new Error(body.reason || body.message || 'cabinet_invalid_list')
+    const data = body?.data ?? body
+    const items = [data, data?.content, data?.items, data?.list, data?.data, data?.rows].find(Array.isArray)
+    if (!items) throw new Error('cabinet_invalid_list')
+    const total = pageCount(data?.totalElements ?? data?.totalCount ?? data?.total ?? data?.recordsTotal
+      ?? body?.totalElements ?? body?.totalCount ?? body?.total ?? body?.recordsTotal)
+    const pages = pageCount(data?.totalPages ?? body?.totalPages)
+    const next = data?.hasNext ?? body?.hasNext
+    const last = data?.last ?? body?.last
+    const previousSize = rows.size
+    for (const item of items) {
+      const id = Number(item?.id)
+      if (Number.isSafeInteger(id) && id > 0) rows.set(id, item)
+    }
+    const hasMore = total != null ? rows.size < total
+      : pages != null ? page + 1 < pages
+        : typeof next === 'boolean' ? next
+          : typeof last === 'boolean' ? !last
+            : size != null && items.length >= size
+    if (!hasMore) return [...rows.values()]
+    if (rows.size === previousSize) break
+    size ??= pageCount(data?.size ?? body?.size) || items.length
+  }
+  throw new Error('cabinet_incomplete_list')
 }
 
-export async function fetchCatalogs(): Promise<CabinetCatalog[]> {
-  const ctx = getCabinetContext()
+export async function fetchCatalogs(ctx = getCabinetContext()): Promise<CabinetCatalog[]> {
   if (!ctx) throw new Error('cabinet_no_context')
-  const body = await request(`/desktop/company-catalogs?companyId=${ctx.companyId}&cashId=${ctx.cashId}`, {}, ctx)
-  return extractList(body)
+  return (await fetchCompanyList('company-catalogs', ctx))
     .map(c => ({
       id: Number(c?.id),
       name: String(c?.name ?? '').trim(),
       sortOrder: Number(c?.sortOrder ?? 0) || 0,
       parentId: c?.parentId != null && c?.parentId !== '' ? Number(c?.parentId) : null,
-      isDelete: c?.isDelete === true || c?.isDelete === 1 || c?.isDelete === 'true',
+      isDelete: c?.isDelete === true || c?.isDelete === 1 || c?.isDelete === 'true' || c?.isDelete === '1',
     }))
     .filter(c => c.id > 0 && c.name)
 }
 
-export async function fetchAllProducts(): Promise<CabinetProduct[]> {
-  const ctx = getCabinetContext()
+export async function fetchAllProducts(ctx = getCabinetContext()): Promise<CabinetProduct[]> {
   if (!ctx) throw new Error('cabinet_no_context')
-  const all: any[] = []
-  let page = 0
-  let hasNext = true
-  while (hasNext && page < 100) {
-    const body = await request(
-      `/desktop/company-products?companyId=${ctx.companyId}&cashId=${ctx.cashId}&page=${page}&size=1000`,
-      {},
-      ctx,
-    )
-    const { items, total } = extractPaging(body)
-    all.push(...items)
-    page++
-    hasNext = items.length === 1000 && all.length < total
-  }
-  return all as CabinetProduct[]
+  return fetchCompanyList('company-products', ctx)
 }
 
-export async function upsertCatalog(input: { id?: number; name: string; sortOrder: number; parentId?: number }): Promise<number> {
-  const ctx = getCabinetContext()
+export async function upsertCatalog(input: { id?: number; name: string; sortOrder: number; parentId?: number }, ctx = getCabinetContext()): Promise<number> {
   if (!ctx) throw new Error('cabinet_no_context')
+  assertCabinetContext(ctx)
   const payload: Record<string, unknown> = {
     cashId: ctx.cashId,
     name: input.name.trim(),
@@ -201,10 +216,10 @@ export async function upsertCatalog(input: { id?: number; name: string; sortOrde
   return savedId
 }
 
-export async function deleteCatalogs(ids: number[]): Promise<void> {
+export async function deleteCatalogs(ids: number[], ctx = getCabinetContext()): Promise<void> {
   if (ids.length === 0) return
-  const ctx = getCabinetContext()
   if (!ctx) throw new Error('cabinet_no_context')
+  assertCabinetContext(ctx)
   const qs = ids.map(id => `ids=${id}`).join('&')
   const body = await request(`/v1/api/mobile/catalog/delete?${qs}`, { method: 'DELETE' }, ctx)
   const ok = body === true || body === 'true' || body?.success === true || body?.data === true
@@ -259,9 +274,9 @@ function extractProductId(body: any): number | null {
   return null
 }
 
-export async function createProduct(input: ProductPushInput): Promise<number> {
-  const ctx = getCabinetContext()
+export async function createProduct(input: ProductPushInput, ctx = getCabinetContext()): Promise<number> {
   if (!ctx) throw new Error('cabinet_no_context')
+  assertCabinetContext(ctx)
   const body = await request('/api/sp-products/create', {
     method: 'POST',
     body: JSON.stringify(productBody(input, ctx)),
@@ -272,9 +287,9 @@ export async function createProduct(input: ProductPushInput): Promise<number> {
   return id
 }
 
-export async function updateProduct(input: ProductPushInput): Promise<void> {
-  const ctx = getCabinetContext()
+export async function updateProduct(input: ProductPushInput, ctx = getCabinetContext()): Promise<void> {
   if (!ctx) throw new Error('cabinet_no_context')
+  assertCabinetContext(ctx)
   if (input.id == null) throw new Error('cabinet_product_no_id')
   const body = await request('/api/sp-products/update', {
     method: 'PUT',
@@ -285,10 +300,10 @@ export async function updateProduct(input: ProductPushInput): Promise<void> {
   }
 }
 
-export async function deleteProducts(ids: number[]): Promise<void> {
+export async function deleteProducts(ids: number[], ctx = getCabinetContext()): Promise<void> {
   if (ids.length === 0) return
-  const ctx = getCabinetContext()
   if (!ctx) throw new Error('cabinet_no_context')
+  assertCabinetContext(ctx)
   const body = await request('/api/sp-products/delete', {
     method: 'DELETE',
     body: JSON.stringify(ids),
@@ -300,7 +315,7 @@ export async function deleteProducts(ids: number[]): Promise<void> {
 export function errorMessage(e: unknown, fallback: string): string {
   if (e && typeof e === 'object' && 'message' in e) {
     const msg = String((e as any).message)
-    if (msg && msg !== 'cabinet_no_context' && msg !== 'cabinet_catalog_save_error' && msg !== 'cabinet_catalog_no_id' && msg !== 'cabinet_catalog_delete_error' && msg !== 'cabinet_product_save_error' && msg !== 'cabinet_product_no_id' && msg !== 'cabinet_product_delete_error') {
+    if (msg && !/^cabinet_[a-z_]+$/.test(msg)) {
       return msg
     }
   }

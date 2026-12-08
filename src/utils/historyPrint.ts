@@ -1,10 +1,11 @@
-import { entryQqs, entryReceiptItems } from './historyTotals'
+import { entryDiscount, entryItogo, entryQqs, entryReceiptItems, entryService } from './historyTotals'
 import { dataStore } from '../services/dataStore'
 import type { HistoryEntry } from '../data/types'
-import QRCode from 'qrcode'
 import { getCompanyTin, getCompanyName, getCompanyAddress, getCompanyPhone, fetchAndStoreCompanyData } from './companyInfo'
-import { buildAvansReceiptHtml, buildFiscalReceiptHtml, printReceiptHtml, type PaperSize } from './receiptHtml'
-import { formatAvansReceipt, formatFiscalReceipt, printText, resolveLogicalPrinter } from './printService'
+import { buildAvansReceiptHtml, printReceiptHtml, type PaperSize } from './receiptHtml'
+import { formatAvansReceipt, printText, resolveLogicalPrinter } from './printService'
+import { printFiscalReceipt } from './fiscalReceiptPrint'
+import { fetchCabinetReceiptItems, type CabinetReceiptItem } from '../services/receiptSync'
 import { getAvansPrinter } from './avansPrint'
 import { tr } from '../i18n'
 
@@ -43,14 +44,11 @@ function entryDateTime(entry: HistoryEntry): { dateStr: string; timeStr: string 
   return { dateStr: dateStr || '', timeStr }
 }
 
-function entryItems(entry: HistoryEntry) {
-  return entryReceiptItems(entry)
-}
-
 export const NoPrinterError = 'NO_PRINTER'
 
 export async function printAvansCopy(entry: HistoryEntry, orderNum: number): Promise<void> {
-  const printer = await getAvansPrinter()
+  const destination = entry.createdByRole === 'cashier' ? 'receipt' : 'waiter'
+  const printer = await getAvansPrinter(entry.createdByRole)
   if (!printer) throw new Error(NoPrinterError)
   const paperSize: PaperSize = ((dataStore.getItem(PAPER_KEY) as PaperSize) || '58')
   const org = await fetchOrg()
@@ -65,42 +63,45 @@ export async function printAvansCopy(entry: HistoryEntry, orderNum: number): Pro
     tableLabel: entry.tableName, guestCount: entry.guestCount || 1,
     staffName: entry.createdByName || '—', roleLabel,
     shiftNumber: entry.shiftNumber || '001',
-    items: entryItems(entry), total: subtotal, vat,
+    items: entryReceiptItems(entry), subtotal, total: entryItogo(entry), vat,
+    serviceAmount: entryService(entry), servicePercent: entry.servicePercent,
     fmTerminalId: entry.terminalId || '',
   }
 
   try {
-    await printReceiptHtml(printer, buildAvansReceiptHtml(data), paperSize, 'waiter')
+    await printReceiptHtml(printer, buildAvansReceiptHtml(data), paperSize, destination)
   } catch (e) {
     console.error('Печать изображением не удалась, пробуем текстом:', e)
-    await printText(printer, formatAvansReceipt(data, paperSize), 'waiter')
+    await printText(printer, formatAvansReceipt(data, paperSize), destination)
   }
 }
 
-export async function printFiscalCopy(entry: HistoryEntry, orderNum: number): Promise<void> {
+export function historyReceiptWithItems(entry: HistoryEntry, cabinetItems?: CabinetReceiptItem[] | null): HistoryEntry {
+  if (entry.items?.length || !cabinetItems?.length) return entry
+  return { ...entry, items: cabinetItems.map(item => ({
+    id: item.id, name: item.productName, quantity: item.saleCount, unitPrice: item.salePrice,
+    total: item.totalPrice, vatPercent: item.vatPercent, vatSum: item.vatSum, mxik: item.mxikCode, markCodes: item.markCodes,
+  })) }
+}
+
+export async function printFiscalCopy(entry: HistoryEntry, orderNum: number, cabinetItems?: CabinetReceiptItem[] | null): Promise<void> {
   const printer = await resolveLogicalPrinter('receipt')
   if (!printer) throw new Error(NoPrinterError)
   const paperSize: PaperSize = ((dataStore.getItem(PAPER_KEY) as PaperSize) || '58')
+  if (!entry.items?.length && entry.cabinetLocId) {
+    entry = historyReceiptWithItems(entry, cabinetItems?.length ? cabinetItems : await fetchCabinetReceiptItems(entry.cabinetLocId))
+    if (!entry.items?.length) throw new Error(tr('Кабинет не вернул позиции чека', 'Kabinet chek tarkibini yubormadi', 'Cabinet returned no receipt items'))
+  }
   const org = await fetchOrg()
   const { dateStr, timeStr } = entryDateTime(entry)
   const roleLabel = ROLE_LABELS[entry.createdByRole || ''] || entry.createdByRole || ''
 
   const totalSum = entry.total
   const servicePercent = entry.servicePercent || 0
-  const serviceAmount = Math.round(totalSum * servicePercent / 100)
-  const discountValue = entry.discountType === 'percent'
-    ? Math.round(totalSum * (entry.discountPercent || 0) / 100)
-    : (entry.discountAmount || 0)
-  const qqsBase = totalSum + serviceAmount - discountValue
+  const serviceAmount = entryService(entry)
+  const discountValue = entryDiscount(entry)
   const qqsAmount = entryQqs(entry)
-  const итого = qqsBase
-
-  let qrImgSrc = ''
-  if (entry.qrCodeUrl) {
-    try {
-      qrImgSrc = await QRCode.toDataURL(entry.qrCodeUrl, { width: 480, margin: 1, errorCorrectionLevel: 'M' })
-    } catch {}
-  }
+  const итого = entryItogo(entry)
 
   const data = {
     orgName: org.name || '—', orgAddress: org.address || '', orgPhone: org.phone || '',
@@ -108,10 +109,11 @@ export async function printFiscalCopy(entry: HistoryEntry, orderNum: number): Pr
     tableLabel: entry.tableName, guestCount: entry.guestCount || 1,
     staffName: entry.createdByName || '—', roleLabel,
     shiftNumber: entry.shiftNumber || '001',
-    items: entryItems(entry), totalSum, serviceAmount, servicePercent,
+    items: entryReceiptItems(entry), totalSum, serviceAmount, servicePercent,
     discountValue, qqsAmount, итого,
     selectedMethod: entry.paymentMethod ? (METHOD_LABELS[entry.paymentMethod] || entry.paymentMethod) : tr('Не выбран', 'Tanlanmagan', 'Not selected'),
-    splitAmounts: null, fmTerminalId: entry.terminalId || '',
+    splitAmounts: entry.paymentMethod === 'split' ? { cash: entry.cashPaymentSum || 0, card: entry.cardPaymentSum || 0, uzqr: entry.uzqrPaymentSum || 0 } : null,
+    fmTerminalId: entry.terminalId || '',
     fiscalSign: entry.fiscalSign || '', qrCodeUrl: entry.qrCodeUrl || '',
   }
 
@@ -121,7 +123,7 @@ export async function printFiscalCopy(entry: HistoryEntry, orderNum: number): Pr
       orgStir: data.orgStir, dateStr, timeStr, orderNum,
       tableLabel: data.tableLabel, guestCount: data.guestCount,
       staffName: data.staffName, roleLabel, shiftNumber: data.shiftNumber,
-      items: data.items, total: итого, vat: qqsAmount, fmTerminalId: '',
+      items: data.items, subtotal: totalSum, total: итого, vat: qqsAmount, fmTerminalId: '', serviceAmount, servicePercent,
     }
     try {
       await printReceiptHtml(printer, buildAvansReceiptHtml(localData), paperSize, 'receipt')
@@ -132,10 +134,5 @@ export async function printFiscalCopy(entry: HistoryEntry, orderNum: number): Pr
     return
   }
 
-  try {
-    await printReceiptHtml(printer, buildFiscalReceiptHtml(data, qrImgSrc), paperSize, 'receipt')
-  } catch (e) {
-    console.error('Печать изображением не удалась, пробуем текстом:', e)
-    await printText(printer, formatFiscalReceipt(data, paperSize), 'receipt')
-  }
+  await printFiscalReceipt(printer, data, paperSize)
 }

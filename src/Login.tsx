@@ -184,17 +184,10 @@ export default function Login({ onLogin }: LoginProps) {
         <div className="login-left">
           <div className="login-left-content">
             <div className="login-left-logo">
-              <div className="login-logo-wrap">
-                <div className="login-logo-bg" />
-                <div className="login-logo-ring" />
-                <div className="login-logo-ring-2" />
-                <div className="login-logo-icon">
-                  <img src="/logo.png" alt="logo" />
-                </div>
-              </div>
+              <img className="login-brand-logo" src="/pos-design/logo.png" alt="Virtual Kassa" />
             </div>
             <div className="login-left-title">POS Terminal</div>
-            <div className="login-left-subtitle">Virtual kassa v2</div>
+            <div className="login-left-subtitle">Virtual Kassa</div>
             <div className="login-left-desc">
               {t('Приложение для управления продажами и заказами в ресторане', 'Restorandagi savdo va buyurtmalarni boshqarish uchun ilova', 'App for managing restaurant sales and orders')}
             </div>

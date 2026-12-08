@@ -82,8 +82,7 @@ export function useNetworkStore(): NetworkState {
 
 function socketOrigin(): string | undefined {
   if (isNativeMobile()) return masterOrigin()
-  if (window.electronAPI?.isDesktop) return undefined
-  return 'http://localhost:5000'
+  return undefined
 }
 
 export async function reconnectNetwork(): Promise<void> {

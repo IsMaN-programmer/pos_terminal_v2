@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { dataStore } from '../services/dataStore'
 import type { OrderItem } from '../data/types'
 import { OrderIcon } from './Icons'
 import CommentModal from './CommentModal'
 import ModifierModal, { type AddonSelection } from './ModifierModal'
-import MarkingModal from './MarkingModal'
-import DraftPourModal from './DraftPourModal'
+import OrderItemQuantity from './OrderItemQuantity'
+import { findStockGoodForMenuItem, useStockGoods } from '../services/menuInventory'
 import { useT, locale } from '../i18n'
 import { useExtraPrinters } from './useExtraPrinters'
+import PosIcon from './PosIcon'
 
 interface OrderWindowProps {
   items: OrderItem[]
@@ -18,6 +18,8 @@ interface OrderWindowProps {
   onGuestCountChange?: (v: number) => void
   onBack?: () => void
   onSendToKitchen?: () => void
+  kitchenScreen?: boolean
+  inert?: boolean
   onPayment?: () => void
   onChangeTable?: () => void
   onCancelOrder?: () => void
@@ -33,121 +35,34 @@ interface OrderWindowProps {
   orderModifiers?: string[]
   onOrderModifiersChange?: (v: string[]) => void
   onShowToast?: (msg: string) => void
-}
-
-interface StockGood {
-  id: number; name: string; mxik: string; unit: string; sum: number;
-  quantity: number; unlimited: boolean; type: 'dish' | 'additive';
-  [key: string]: any;
-}
-
-function getUnitFactor(unit: string): number {
-  if (!unit) return 1
-  const eqIdx = unit.indexOf('=')
-  if (eqIdx === -1) return 1
-  const after = unit.slice(eqIdx + 1).trim()
-  const match = after.match(/^([\d.]+)/)
-  return match ? parseFloat(match[1]) || 1 : 1
-}
-
-function loadStockMap(): Record<string, StockGood> {
-  try {
-    const raw = dataStore.getItem('pos_v2_stock_goods')
-    const goods: StockGood[] = raw ? JSON.parse(raw) : []
-    const map: Record<string, StockGood> = {}
-    for (const g of goods) {
-      if (g.name) map[g.name.toLowerCase()] = g
-      if (g.mxik) map[g.mxik] = g
-    }
-    return map
-  } catch { return {} }
-}
-
-function loadDraftStockQty(): Record<number, number> {
-  try {
-    const raw = dataStore.getItem('pos_v2_stock_goods')
-    const goods: StockGood[] = raw ? JSON.parse(raw) : []
-    const map: Record<number, number> = {}
-    for (const g of goods) {
-      if (g.draft && g.goodsId != null) map[g.goodsId] = Number(g.quantity) || 0
-    }
-    return map
-  } catch { return {} }
-}
-
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000
+  deferMarking?: boolean
+  minimumQuantities?: Record<number, number>
 }
 
 export default function OrderWindow({
-  items, onItemsChange, tableName, guestCount, onGuestCountChange, onBack, onSendToKitchen, onPayment, onChangeTable, onCancelOrder,
+  items, onItemsChange, tableName, guestCount, onGuestCountChange, onBack, onSendToKitchen, kitchenScreen = false, inert, onPayment, onChangeTable, onCancelOrder,
   onReserveTable, isReserved = false, onCancelBooking, orderActionsLocked = false, embed,
   orderComment = '', onOrderCommentChange, orderTags = [], onOrderTagsChange,
-  orderModifiers = [], onOrderModifiersChange, onShowToast,
+  orderModifiers = [], onOrderModifiersChange, onShowToast, deferMarking = false, minimumQuantities = {},
 }: OrderWindowProps) {
   const t = useT()
   const extraPrinters = useExtraPrinters()
+  const printerNames = new Map(extraPrinters.map(printer => [printer.id, printer.name]))
   const [routingItemId, setRoutingItemId] = useState<number | null>(null)
-  const routingItem = items.find(item => item.id === routingItemId)
+  const canRoute = (id: number) => !!onSendToKitchen && !!extraPrinters.length && !minimumQuantities[id] && !inert
+  const routingItem = items.find(item => item.id === routingItemId && canRoute(item.id))
+  const routedPrinter = extraPrinters.find(printer => printer.id === routingItem?.printerId)
+  const defaultDestination = kitchenScreen ? t('Экран кухни', 'Oshxona ekrani', 'Kitchen display') : t('Принтер кухни', 'Oshxona printeri', 'Kitchen printer')
+  const destinations = [{ id: undefined, name: defaultDestination }, ...extraPrinters]
   const now = new Date()
   const dateStr = now.toLocaleDateString(locale())
   const timeStr = now.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
   const [showCommentModal, setShowCommentModal] = useState(false)
   const [showModifierModal, setShowModifierModal] = useState(false)
-  const [markingFor, setMarkingFor] = useState<number | null>(null)
-  const [pourFor, setPourFor] = useState<OrderItem | null>(null)
-  const stockMap = loadStockMap()
-  const draftStockQty = loadDraftStockQty()
-
-  function updateQuantity(id: number, delta: number) {
-    if (delta > 0) {
-      const target = items.find(item => item.id === id)
-      if (target?.menuItem.draft) {
-        setPourFor(target)
-        return
-      }
-      if (target?.menuItem.mxikMarking) {
-        setMarkingFor(id)
-        return
-      }
-    }
-    onItemsChange(items.map(item => {
-      if (item.id !== id) return item
-      const stockKey = item.menuItem.name.toLowerCase()
-      const stock = stockMap[stockKey]
-      let newQty: number
-      if (item.menuItem.draft) {
-        newQty = Math.max(0.1, round3(item.quantity + delta * 0.1))
-        if (delta > 0 && stock && !stock.unlimited && stock.quantity != null) {
-          newQty = Math.min(newQty, round3(stock.quantity))
-        }
-      } else {
-        newQty = Math.max(1, item.quantity + delta)
-        if (delta > 0 && stock && !stock.unlimited && stock.quantity != null) {
-          const factor = getUnitFactor(stock.unit)
-          const maxQty = factor > 0 ? Math.floor(stock.quantity / factor) : 999999
-          newQty = Math.min(newQty, maxQty)
-        }
-      }
-      return {
-        ...item,
-        quantity: newQty,
-        total: item.menuItem.draft ? Math.round(item.unitPrice * newQty / (item.menuItem.draftLiters || 1)) : newQty * item.unitPrice,
-      }
-    }))
-  }
-
-  function canIncrement(itemName: string, currentQty: number, draft?: boolean) {
-    const stock = stockMap[itemName.toLowerCase()]
-    if (!stock || stock.unlimited) return true
-    if (stock.quantity == null) return true
-    if (draft) return currentQty < stock.quantity - 0.0001
-    const factor = getUnitFactor(stock.unit)
-    if (factor <= 0) return true
-    return (currentQty + 1) * factor <= stock.quantity
-  }
+  const stock = useStockGoods()
 
   function removeItem(id: number) {
+    if (minimumQuantities[id]) return
     onItemsChange(items.filter(item => item.id !== id))
   }
 
@@ -167,7 +82,6 @@ export default function OrderWindow({
 
   const hasComment = orderComment || orderTags.length > 0
   const grandTotal = items.reduce((sum, item) => sum + item.total, 0)
-  const markingItem = markingFor !== null ? items.find(item => item.id === markingFor) : null
   const addonItems = items.filter(item => item.menuItem.category === 'Добавка')
   const hasAddons = addonItems.length > 0
   const dishes = items
@@ -185,16 +99,19 @@ export default function OrderWindow({
     marking: i.menuItem.mxikMarking,
     quantity: i.quantity,
     printerId: i.printerId,
-    mode: i.dishBindings?.length ? 'dish' : 'general',
-    bindings: i.dishBindings ?? [],
+    mode: i.modifierMode ?? (i.dishBindings?.length ? 'dish' : 'general'),
+    bindings: i.dishBindings ?? i.savedDishBindings ?? [],
   }))
 
   function handleSaveModifiers(addons: AddonSelection[], mods: string[]) {
     onOrderModifiersChange?.(mods)
     const withoutAddons = items.filter(item => item.menuItem.category !== 'Добавка')
-    const baseId = withoutAddons.length > 0 ? Math.max(...withoutAddons.map(i => i.id)) : 0
-    const newItems: OrderItem[] = addons.map((a, idx) => ({
-      id: baseId + 1 + idx,
+    let nextId = Math.max(0, ...items.map(item => item.id)) + 1
+    const newItems: OrderItem[] = addons.map(a => {
+      const previous = addonItems.find(item => item.menuItem.id === a.id)
+      return {
+      ...previous,
+      id: previous?.id ?? nextId++,
       menuItem: {
         id: a.id,
         name: a.name,
@@ -209,16 +126,19 @@ export default function OrderWindow({
       },
       quantity: a.quantity,
       printerId: a.printerId,
+      markCodes: previous?.markCodes,
       unitPrice: a.price,
       total: a.price * a.quantity,
       dishBindings: a.mode === 'dish' ? a.bindings?.filter(b => b.count > 0) : undefined,
-    }))
+      modifierMode: a.mode,
+      savedDishBindings: a.bindings,
+    } })
     onItemsChange([...withoutAddons, ...newItems])
     setShowModifierModal(false)
   }
 
   return (
-    <div className="screen order-screen">
+    <div className="screen order-screen" inert={inert}>
       {showCommentModal && (
         <CommentModal
           initialComment={orderComment}
@@ -234,60 +154,6 @@ export default function OrderWindow({
           dishes={dishes}
           onSave={handleSaveModifiers}
           onCancel={() => setShowModifierModal(false)}
-        />
-      )}
-      {markingItem && (
-        <MarkingModal
-          itemName={markingItem.menuItem.name}
-          existingCodes={markingItem.markCodes || []}
-          allowDuplicates={!!markingItem.menuItem.draft}
-          onCancel={() => setMarkingFor(null)}
-          onConfirm={(code) => {
-            onItemsChange(items.map(item => {
-              if (item.id !== markingItem.id) return item
-              const stockKey = item.menuItem.name.toLowerCase()
-              const stock = stockMap[stockKey]
-              let newQty = item.quantity + 1
-              if (stock && !stock.unlimited && stock.quantity != null) {
-                const factor = getUnitFactor(stock.unit)
-                const maxQty = factor > 0 ? Math.floor(stock.quantity / factor) : 999999
-                newQty = Math.min(newQty, maxQty)
-              }
-              return {
-                ...item,
-                quantity: newQty,
-                total: newQty * item.unitPrice,
-                markCodes: [...(item.markCodes || []), code],
-              }
-            }))
-            setMarkingFor(null)
-          }}
-        />
-      )}
-      {pourFor && (
-        <DraftPourModal
-          itemName={pourFor.menuItem.name}
-          containerLiters={pourFor.menuItem.draftLiters || 1}
-          bottlePrice={pourFor.menuItem.price}
-          availableLiters={draftStockQty[pourFor.menuItem.goodsId || -1] ?? -1}
-          onCancel={() => setPourFor(null)}
-          onConfirm={(liters) => {
-            onItemsChange(items.map(item => {
-              if (item.id !== pourFor.id) return item
-              const stockKey = item.menuItem.name.toLowerCase()
-              const stock = stockMap[stockKey]
-              let newQty = round3(item.quantity + liters)
-              if (stock && !stock.unlimited && stock.quantity != null) {
-                newQty = Math.min(newQty, round3(stock.quantity))
-              }
-              return {
-                ...item,
-                quantity: newQty,
-                total: Math.round(item.unitPrice * newQty / (item.menuItem.draftLiters || 1)),
-              }
-            }))
-            setPourFor(null)
-          }}
         />
       )}
       {!embed && (
@@ -330,9 +196,9 @@ export default function OrderWindow({
                 <path d="M16 3.13a4 4 0 0 1 0 7.75" />
               </svg>
               <div className="qty-controls">
-                <button className="qty-btn" onClick={() => onGuestCountChange?.(Math.max(1, guestCount - 1))}>−</button>
+                <button className="qty-btn" onClick={() => onGuestCountChange?.(Math.max(1, guestCount - 1))}><PosIcon name="minus" /></button>
                 <span className="qty-value">{guestCount}</span>
-                <button className="qty-btn" onClick={() => onGuestCountChange?.(guestCount + 1)}>+</button>
+                <button className="qty-btn" onClick={() => onGuestCountChange?.(guestCount + 1)}><PosIcon name="plus" /></button>
               </div>
             </div>
           </>
@@ -349,9 +215,9 @@ export default function OrderWindow({
                 <path d="M16 3.13a4 4 0 0 1 0 7.75" />
               </svg>
               <div className="qty-controls" style={{ display: 'inline-flex', marginLeft: 4 }}>
-                <button className="qty-btn" onClick={() => onGuestCountChange?.(Math.max(1, guestCount - 1))}>−</button>
+                <button className="qty-btn" onClick={() => onGuestCountChange?.(Math.max(1, guestCount - 1))}><PosIcon name="minus" /></button>
                 <span className="qty-value">{guestCount}</span>
-                <button className="qty-btn" onClick={() => onGuestCountChange?.(guestCount + 1)}>+</button>
+                <button className="qty-btn" onClick={() => onGuestCountChange?.(guestCount + 1)}><PosIcon name="plus" /></button>
               </div>
               <span style={{ marginLeft: 4 }}>{t('чел.', 'kishi', 'persons')}</span>
             </div>
@@ -368,22 +234,26 @@ export default function OrderWindow({
         <div className="confirm-modal dish-printer-modal" role="dialog" aria-modal="true" aria-labelledby="dish-printer-title" onClick={e => e.stopPropagation()}>
           <div className="extra-printer-heading"><h3 id="dish-printer-title">{routingItem.menuItem.name}</h3><button type="button" className="dish-printer-close" aria-label={t('Закрыть', 'Yopish', 'Close')} onClick={() => setRoutingItemId(null)}>✕</button></div>
           <div className="dish-printer-choices">
-            {extraPrinters.map(printer => <button key={printer.id} type="button" aria-pressed={routingItem.printerId === printer.id} className={`dish-printer-choice${routingItem.printerId === printer.id ? ' selected' : ''}`} onClick={() => {
-              onItemsChange(items.map(item => item.id === routingItem.id ? { ...item, printerId: item.printerId === printer.id ? undefined : printer.id } : item))
-              setRoutingItemId(null)
-            }}>
-              <span>{t(`Отправить ${printer.name}`, `${printer.name}ga yuborish`, `Send to ${printer.name}`)}</span>
-              {routingItem.printerId === printer.id && <span aria-hidden="true">✓</span>}
-            </button>)}
+            {destinations.map(destination => {
+              const selected = routedPrinter?.id === destination.id
+              return <button key={destination.id ?? 'kitchen'} type="button" aria-pressed={selected} className={`dish-printer-choice${selected ? ' selected' : ''}`} onClick={() => {
+                onItemsChange(items.map(item => item.id === routingItem.id ? { ...item, printerId: destination.id } : item))
+                setRoutingItemId(null)
+              }}>
+                <span>{destination.name}</span>
+                {selected && <span aria-hidden="true">✓</span>}
+              </button>
+            })}
           </div>
         </div>
       </div>, document.body)}
 
+      {embed && <h3 className="pos-panel-heading">{t('Выбранные блюда', 'Tanlangan taomlar', 'Selected dishes')}</h3>}
       <div className="order-table-wrap">
         <table className="order-table">
           <thead>
             <tr>
-              <th>{t('Блюдо', 'Taom', 'Dish')}</th>
+              <th>{t('Название блюда', 'Taom nomi', 'Dish name')}</th>
               <th>{t('Кол-во', 'Soni', 'Qty')}</th>
               <th>{t('Цена', 'Narx', 'Price')}</th>
               <th>{t('Итого', 'Jami', 'Total')}</th>
@@ -391,35 +261,25 @@ export default function OrderWindow({
             </tr>
           </thead>
           <tbody>
-            {items.map(item => (
-              <tr key={item.id}>
+            {items.map(item => {
+              const printerName = item.printerId ? printerNames.get(item.printerId) : undefined
+              return <tr key={item.id}>
                 <td className="order-product-cell">
-                  <button type="button" className={`order-printer-photo${extraPrinters.some(p => p.id === item.printerId) ? ' routed' : ''}`} disabled={!onSendToKitchen || extraPrinters.length === 0 || orderActionsLocked} onClick={() => setRoutingItemId(item.id)} aria-label={t(`Выбрать принтер: ${item.menuItem.name}`, `Printer tanlash: ${item.menuItem.name}`, `Choose printer: ${item.menuItem.name}`)} title={extraPrinters.find(p => p.id === item.printerId)?.name || t('Выбрать принтер', 'Printer tanlash', 'Choose printer')}>
-                  {item.menuItem.photo ? (
-                    <img src={item.menuItem.photo} alt={item.menuItem.name} className="order-product-photo" />
-                  ) : (
-                    <span className="order-product-fallback">{item.menuItem.name.charAt(0)}</span>
-                  )}
-                  </button>
-                  <span className="order-product-name">{item.menuItem.name}</span>
+                  {canRoute(item.id) ? <button type="button" className="order-product-name pos-dish-routing" onClick={() => setRoutingItemId(item.id)} aria-label={t(`Выбрать принтер: ${item.menuItem.name}`, `Printer tanlash: ${item.menuItem.name}`, `Choose printer: ${item.menuItem.name}`)} title={printerName || defaultDestination}>{item.menuItem.name}</button> : <span className="order-product-name">{item.menuItem.name}</span>}
+                  {printerName && <small className="pos-dish-print-route">{printerName}</small>}
                 </td>
                 <td>
-                    <div className="qty-controls">
-                      <button className="qty-btn" onClick={() => updateQuantity(item.id, -1)}>−</button>
-                      <span className="qty-value">{item.quantity}</span>
-                      <button className="qty-btn"
-                        disabled={!canIncrement(item.menuItem.name, item.quantity, item.menuItem.draft)}
-                        style={!canIncrement(item.menuItem.name, item.quantity, item.menuItem.draft) ? { opacity: 0.4, cursor: 'default' } : {}}
-                        onClick={() => updateQuantity(item.id, 1)}>+</button>
-                    </div>
+                  <OrderItemQuantity item={item} stock={findStockGoodForMenuItem(stock, item.menuItem)}
+                    minimum={minimumQuantities[item.id]} deferMarking={deferMarking}
+                    onChange={updated => onItemsChange(items.map(row => row.id === item.id ? updated : row))} />
                 </td>
                 <td className="order-price-cell">{item.unitPrice.toLocaleString()}</td>
                 <td className="order-total-cell">{item.total.toLocaleString()}</td>
                 <td>
-                  <button className="order-remove-btn" onClick={() => removeItem(item.id)}>✕</button>
+                  <button className="order-remove-btn" disabled={!!minimumQuantities[item.id]} aria-label={t('Удалить блюдо', 'Taomni o‘chirish', 'Remove dish')} onClick={() => removeItem(item.id)}><PosIcon name="remove" /></button>
                 </td>
               </tr>
-            ))}
+            })}
           </tbody>
         </table>
       </div>
@@ -450,10 +310,10 @@ export default function OrderWindow({
           )}
           <div className="order-footer-row">
             <button className={`order-action-btn${hasComment ? ' modified' : ' primary'}`} onClick={() => setShowCommentModal(true)}>
-              {hasComment ? t('✎ Изменить комментарий', '✎ Izohni o\'zgartirish', '✎ Edit comment') : t('+ Добавить комментарий', '+ Izoh qo\'shish', '+ Add comment')}
+              {hasComment ? t('✎ Изменить комментарий', '✎ Izohni o\'zgartirish', '✎ Edit comment') : t('Добавить комментарий', 'Izoh qo\'shish', 'Add comment')}
             </button>
             <button className={`order-action-btn${hasAddons || orderModifiers.length > 0 ? ' modified' : ' primary'}`} onClick={() => setShowModifierModal(true)}>
-              {hasAddons || orderModifiers.length > 0 ? t('✎ Изменить модификаторы', '✎ Modifikatorlarni o\'zgartirish', '✎ Edit modifiers') : t('+ Модификатор', '+ Modifikator', '+ Modifier')}
+              {hasAddons || orderModifiers.length > 0 ? t('✎ Изменить модификаторы', '✎ Modifikatorlarni o\'zgartirish', '✎ Edit modifiers') : t('Модификатор', 'Modifikator', 'Modifier')}
             </button>
           </div>
 
@@ -472,7 +332,7 @@ export default function OrderWindow({
                 disabled={orderActionsLocked}
                 onClick={orderActionsLocked ? undefined : onReserveTable}
               >
-                {t('Бронь', 'Bron', 'Reservation')}
+                {t('Бронь', 'Bron qilish', 'Reservation')}
               </button>
             ) : null}
 

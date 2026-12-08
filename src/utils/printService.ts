@@ -46,6 +46,16 @@ function sep(ch: string, w: number): string {
   return ch.repeat(w)
 }
 
+export function formatZReport(title: string, rows: [string, string][], paperSize: string): string {
+  const w = width(paperSize)
+  const lines = [sep('=', w), center(title, w), sep('=', w)]
+  for (const [label, value] of rows) {
+    if (label.length + value.length < w) lines.push(lr(label, value, w))
+    else lines.push(label, value.padStart(w))
+  }
+  return [...lines, sep('=', w), '', ''].join('\r\n')
+}
+
 export async function getConnectedPrinters(): Promise<string[]> {
   return posFetch('/api/printers')
     .then(r => r.json())
@@ -110,11 +120,13 @@ export function formatAvansReceipt(data: {
   tableLabel: string; guestCount: number; staffName: string; roleLabel: string
   items: Array<{ name: string; quantity: number; unitPrice: number; total: number; mxik: string; markCodes?: string[]; vatPercent?: number; vatSum?: number }>
   total: number; vat: number; fmTerminalId: string; shiftNumber: string
+  subtotal?: number; serviceAmount?: number; servicePercent?: number
 }, paperSize: string): string {
   const W = width(paperSize)
   const r: string[] = []
   r.push(sep('=', W))
   r.push(center(data.orgName, W))
+  r.push(center(tr('ПРЕДВАРИТЕЛЬНЫЙ СЧЁТ', 'AVANS CHEK', 'PRELIMINARY BILL'), W))
   if (data.orgAddress) r.push(center(data.orgAddress, W))
   if (data.orgPhone) r.push(center(data.orgPhone, W))
   r.push(sep('=', W))
@@ -139,12 +151,10 @@ export function formatAvansReceipt(data: {
   }
 
   r.push(sep('-', W))
-  r.push(lr(tr('ИТОГО:', 'JAMI:', 'TOTAL:'), data.total.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
+  r.push(lr(tr('Сумма блюд', 'Taomlar summasi', 'Dishes subtotal'), (data.subtotal ?? data.total).toLocaleString(), W))
+  r.push(lr(tr('Сервис', 'Xizmat haqi', 'Service charge') + ' (' + (data.servicePercent ?? 0) + '%)', (data.serviceAmount ?? 0).toLocaleString(), W))
   r.push(lr('QQS:', data.vat.toLocaleString(), W))
-  if (data.fmTerminalId) {
-    r.push(sep('-', W))
-    r.push(lr(tr('Терминал ID:', 'Terminal ID:', 'Terminal ID:'), data.fmTerminalId, W))
-  }
+  r.push(lr(tr('ИТОГО:', 'JAMI:', 'TOTAL:'), data.total.toLocaleString() + ' ' + tr('сум', 'so\'m', 'sum'), W))
   r.push(sep('=', W))
   r.push(center(tr('Спасибо! Ждём вас снова.', 'Rahmat! Yana kutib qolamiz.', 'Thank you! We look forward to seeing you again.'), W))
   r.push(sep('=', W))

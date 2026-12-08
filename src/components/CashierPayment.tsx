@@ -1,8 +1,14 @@
-import { useState, useCallback } from 'react'
-import type { OrderItem } from '../data/types'
+import { useState, useCallback, useEffect, useRef } from 'react'
+import PosToast from './PosToast'
+import type { FiscalCheckoutReference, KitchenTicket, OrderItem } from '../data/types'
 import { useT, tr, locale } from '../i18n'
 import UzQrDialog from './UzQrDialog'
-import { receiptVat } from '../utils/vat'
+import { calculateOrderTotals } from '../utils/orderTotals'
+import { hasRequiredMarking } from '../utils/orderWorkflow'
+import type { Table } from '../data/types'
+import PosCashierBill, { FiscalPaymentButtons } from './PosCashierBill'
+import CheckReceipt, { type FiscalData } from './CheckReceipt'
+import MarkingModal from './MarkingModal'
 
 export interface CashierPaymentData {
   items: OrderItem[]
@@ -18,18 +24,31 @@ export interface CashierPaymentData {
 }
 
 interface CashierPaymentProps {
+  embed?: boolean
+  onItemsChange?: (items: OrderItem[]) => void
+  table?: Table | null
+  staffName?: string
+  staffId?: number
+  userRole?: string
+  waiterName?: string
+  selfOrder?: boolean
+  directPayment?: boolean
+  kitchenTickets?: KitchenTicket[]
+  fiscalCheckout?: FiscalCheckoutReference
+  onSaveFiscalCheckout?: (reference: FiscalCheckoutReference) => Promise<void>
+  shiftNumber?: string
   totalSum: number
   tableName: string
   guestCount: number
   onBack: () => void
   items: OrderItem[]
-  onContinue: (data: CashierPaymentData) => void
+  onComplete: (data: CashierPaymentData, receipt: FiscalData) => void
+  onLockChange?: (locked: boolean) => void
   servicePercent: number
   discountType: 'percent' | 'amount'
   discountPercent: number
   discountAmount: number
   selectedMethod: 'cash' | 'card' | 'uzqr' | null
-  onServicePercentChange: (v: number) => void
   onDiscountTypeChange: (v: 'percent' | 'amount') => void
   onDiscountPercentChange: (v: number) => void
   onDiscountAmountChange: (v: number) => void
@@ -40,12 +59,13 @@ interface CashierPaymentProps {
   onUzqrMetaChange: (v: { payId?: string; invoiceId?: string } | null) => void
 }
 
-type ActiveModal = 'discount' | 'promo' | 'service' | 'split' | null
+type ActiveModal = 'discount' | 'promo' | 'split' | null
 
 export default function CashierPayment({
-  totalSum, tableName, guestCount, onBack, items, onContinue,
+  totalSum, tableName, guestCount, onBack, items, onComplete, onLockChange, embed, onItemsChange, table, staffName = '', staffId = 1, userRole = 'cashier', waiterName, shiftNumber = '001',
+  selfOrder, directPayment, kitchenTickets, fiscalCheckout, onSaveFiscalCheckout,
   servicePercent, discountType, discountPercent, discountAmount, selectedMethod,
-  onServicePercentChange, onDiscountTypeChange, onDiscountPercentChange, onDiscountAmountChange, onSelectedMethodChange,
+  onDiscountTypeChange, onDiscountPercentChange, onDiscountAmountChange, onSelectedMethodChange,
   splitAmounts, onSplitAmountsChange, uzqrMeta, onUzqrMetaChange,
 }: CashierPaymentProps) {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null)
@@ -53,7 +73,6 @@ export default function CashierPayment({
   const [tempDiscountPercent, setTempDiscountPercent] = useState(0)
   const [tempDiscountAmount, setTempDiscountAmount] = useState(0)
   const [tempPromoCode, setTempPromoCode] = useState('')
-  const [tempServicePercent, setTempServicePercent] = useState(0)
   const [promoError, setPromoError] = useState(false)
   const [tempSplitCash, setTempSplitCash] = useState(0)
   const [tempSplitCard, setTempSplitCard] = useState(0)
@@ -61,6 +80,7 @@ export default function CashierPayment({
   const [splitError, setSplitError] = useState('')
   const [toast, setToast] = useState<string | null>(null)
   const [uzqrOpen, setUzQrOpen] = useState(false)
+  const paymentSnapshot = useRef<CashierPaymentData | null>(null)
 
   const t = useT()
 
@@ -69,13 +89,34 @@ export default function CashierPayment({
     setTimeout(() => setToast(null), 2000)
   }, [])
 
-  const serviceAmount = Math.round(totalSum * servicePercent / 100)
+  const [markingId, setMarkingId] = useState<number | null>(null)
+  const markingItem = items.find(item => item.id === markingId)
+  const previousTotal = useRef<number | null>(null)
   const discountValue = discountType === 'percent'
     ? Math.round(totalSum * discountPercent / 100)
     : discountAmount
-  const qqsBase = totalSum + serviceAmount - discountValue
-  const qqsAmount = Math.round(receiptVat(items, serviceAmount, discountValue))
-  const итого = qqsBase
+  const totals = calculateOrderTotals(items, servicePercent, discountValue)
+  const serviceAmount = totals.service
+  const qqsAmount = totals.vat
+  const итого = totals.total
+
+  useEffect(() => {
+    if (previousTotal.current !== null && previousTotal.current !== итого) {
+      onUzqrMetaChange(null)
+      if (selectedMethod === 'uzqr') onSelectedMethodChange(null)
+      if (splitAmounts) onSplitAmountsChange(null)
+    }
+    previousTotal.current = итого
+  }, [итого])
+
+  function validatePayment() {
+    const unmarked = items.find(item => !hasRequiredMarking(item))
+    if (unmarked) { setMarkingId(unmarked.id); return false }
+    if (!items.length || (!selectedMethod && !splitAmounts)) return false
+    if (!splitAmounts || splitAmounts.cash + splitAmounts.card + splitAmounts.uzqr === итого) return true
+    showToast(t('Сумма смешанной оплаты не совпадает с итогом', 'Aralash to‘lov summasi jamiga teng emas', 'Split payment must match the total'))
+    return false
+  }
 
   const now = new Date()
   const dateStr = now.toLocaleDateString(locale())
@@ -86,7 +127,6 @@ export default function CashierPayment({
     setTempDiscountPercent(discountPercent)
     setTempDiscountAmount(discountAmount)
     setTempPromoCode('')
-    setTempServicePercent(servicePercent)
     setPromoError(false)
     if (type === 'split') {
       setTempSplitCash(splitAmounts?.cash ?? 0)
@@ -99,8 +139,8 @@ export default function CashierPayment({
 
   function applyDiscount() {
     onDiscountTypeChange(tempDiscountType)
-    onDiscountPercentChange(tempDiscountPercent)
-    onDiscountAmountChange(tempDiscountAmount)
+    onDiscountPercentChange(Math.min(100, Math.max(0, tempDiscountPercent)))
+    onDiscountAmountChange(Math.min(totalSum, Math.max(0, tempDiscountAmount)))
     // UzQR invoice is issued for an exact total — re-scan after any change.
     onUzqrMetaChange(null)
     if (selectedMethod === 'uzqr') onSelectedMethodChange(null)
@@ -122,14 +162,11 @@ export default function CashierPayment({
     }
   }
 
-  function applyService() {
-    onServicePercentChange(tempServicePercent)
-    onUzqrMetaChange(null)
-    if (selectedMethod === 'uzqr') onSelectedMethodChange(null)
-    setActiveModal(null)
-  }
-
   function applySplit() {
+    if ([tempSplitCash, tempSplitCard, tempSplitUzqr].some(value => !Number.isFinite(value) || value < 0)) {
+      setSplitError(tr('Введите неотрицательные суммы', 'Manfiy bo‘lmagan summalarni kiriting', 'Enter non-negative amounts'))
+      return
+    }
     const total = tempSplitCash + tempSplitCard + tempSplitUzqr
     if (total !== итого) {
       setSplitError(tr(`Общая сумма разделения (${total.toLocaleString()} сум) не равна итого (${итого.toLocaleString()} сум)`, `Bo'lish summasi (${total.toLocaleString()} so'm) jami (${итого.toLocaleString()} so'm)ga teng emas`))
@@ -150,8 +187,25 @@ export default function CashierPayment({
     onSelectedMethodChange(method)
   }
 
-  return (
-    <div className="screen">
+  const currentPayment: CashierPaymentData = { items, tableName, guestCount, servicePercent, discountType, discountPercent, discountAmount,
+    selectedMethod, splitAmounts: splitAmounts || undefined, uzqr: uzqrMeta || undefined }
+  const payment = paymentSnapshot.current ?? currentPayment
+  return <CheckReceipt {...payment} staffName={staffName} staffId={staffId} userRole={userRole} shiftNumber={shiftNumber}
+    fiscalCheckout={fiscalCheckout} onSaveFiscalCheckout={onSaveFiscalCheckout}
+    validate={validatePayment}
+    onLockChange={locked => {
+      paymentSnapshot.current = locked ? currentPayment : null
+      onLockChange?.(locked)
+    }}
+    onComplete={receipt => onComplete(paymentSnapshot.current ?? payment, receipt)}>
+    {checkout => (
+    <div className={embed ? 'pos-cashier-panel' : 'screen'}>
+      {embed ? <PosCashierBill items={items} table={table || null} tableName={tableName} waiterName={waiterName}
+        selfOrder={selfOrder} directPayment={directPayment} kitchenTickets={kitchenTickets}
+        servicePercent={servicePercent} totals={totals} onBack={onBack} onItemsChange={onItemsChange}
+        selectedMethod={selectedMethod} split={!!splitAmounts} checkout={checkout}
+        onMethod={method => { clearSplit(); if (method === 'uzqr') setUzQrOpen(true); else pickMethod(method) }}
+        onSplit={() => openModal('split')} onDiscount={() => openModal('discount')} onPromo={() => openModal('promo')} onMarking={setMarkingId} /> : <>
       <div className="screen-header">
         <h1 className="screen-title">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -163,13 +217,8 @@ export default function CashierPayment({
           {t('Прием оплаты', 'To\'lovni qabul qilish', 'Accept payment')}
         </h1>
         <div className="menu-header-btns">
-          <button className="menu-header-btn back" onClick={onBack}>{t('Назад', 'Orqaga', 'Back')}</button>
-          <button className={`menu-header-btn continue${!selectedMethod && !splitAmounts ? ' disabled' : ''}`} disabled={!selectedMethod && !splitAmounts} onClick={() => onContinue({
-            items, tableName, guestCount, servicePercent,
-            discountType, discountPercent, discountAmount, selectedMethod,
-            splitAmounts: splitAmounts || undefined,
-            uzqr: uzqrMeta || undefined,
-          })}>{t('Продолжить', 'Davom etish', 'Continue')}</button>
+          <button className="menu-header-btn back" disabled={checkout.busy || checkout.issued} onClick={onBack}>{t('Назад', 'Orqaga', 'Back')}</button>
+          <FiscalPaymentButtons checkout={checkout} ready={items.length > 0 && (!!selectedMethod || !!splitAmounts)} />
         </div>
       </div>
 
@@ -192,7 +241,7 @@ export default function CashierPayment({
         </div>
       </div>
 
-      <div className="cashier-payment-layout">
+      <div className="cashier-payment-layout" inert={checkout.busy || checkout.issued}>
         <div className="cashier-payment-left">
           <div className="payment-summary-box">
             <div className="payment-summary-inner">
@@ -235,12 +284,6 @@ export default function CashierPayment({
                 <polyline points="20 12 20 22 4 22 4 12" /><rect x="2" y="7" width="20" height="5" /><line x1="12" y1="22" x2="12" y2="7" /><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" /><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" />
               </svg>
               {t('Промокод', 'Promokod', 'Promo code')}
-            </button>
-            <button className="payment-action-btn" onClick={() => openModal('service')}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
-              {t('Сервис', 'Xizmat', 'Service charge')}
             </button>
           </div>
           <button className={`payment-action-btn split-btn${splitAmounts ? ' active' : ''}`} onClick={() => splitAmounts ? clearSplit() : openModal('split')}>
@@ -305,6 +348,13 @@ export default function CashierPayment({
         </div>
       </div>
 
+      </>}
+      {markingItem && <MarkingModal key={`${markingItem.id}:${markingItem.markCodes?.length || 0}`} itemName={markingItem.menuItem.name}
+        existingCodes={items.flatMap(item => item.markCodes || [])} allowDuplicates={!!markingItem.menuItem.draft} onCancel={() => setMarkingId(null)} onConfirm={code => {
+          const updated = { ...markingItem, markCodes: [...(markingItem.markCodes || []), code] }
+          onItemsChange?.(items.map(item => item.id === updated.id ? updated : item))
+          if (hasRequiredMarking(updated)) setMarkingId(null)
+        }} />}
       {activeModal === 'discount' && (
         <div className="modal-overlay" onClick={() => setActiveModal(null)}>
           <div className="modal-content" onClick={e => e.stopPropagation()}>
@@ -383,24 +433,7 @@ export default function CashierPayment({
         </div>
       )}
 
-      {activeModal === 'service' && (
-        <div className="modal-overlay" onClick={() => setActiveModal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <h3 className="modal-title">{t('Сервис', 'Xizmat', 'Service charge')}</h3>
-            <input type="number" className="modal-input" placeholder={t('Процент...', 'Foiz...', 'Percent...')} value={tempServicePercent || ''} onChange={e => setTempServicePercent(Number(e.target.value) || 0)} />
-            <div className="modal-actions">
-              <button className="modal-btn cancel" onClick={() => setActiveModal(null)}>{t('Назад', 'Orqaga', 'Back')}</button>
-              <button className="modal-btn save" onClick={applyService}>{t('Применить', 'Qo\'llash', 'Apply')}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {toast && (
-        <div className="toast-overlay">
-          <div className="toast-msg">{toast}</div>
-        </div>
-      )}
+      {toast && <PosToast message={toast} tone="success" />}
 
       {uzqrOpen && (
         <UzQrDialog
@@ -414,5 +447,6 @@ export default function CashierPayment({
         />
       )}
     </div>
-  )
+    )}
+  </CheckReceipt>
 }

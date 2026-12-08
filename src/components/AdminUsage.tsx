@@ -87,10 +87,6 @@ export default function AdminUsage({ history = [] }: { history?: HistoryEntry[] 
 
   return (
     <div className="screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Расходы', 'Xisobot', 'Usage')}</h1>
-      </div>
-
       <div className="orders-stats" style={{ marginBottom: 16 }}>
         <div className="orders-stat">
           <span className="orders-stat-value">{totalSold.toLocaleString()}</span>

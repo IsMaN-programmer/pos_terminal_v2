@@ -7,6 +7,7 @@
 // sync with the backend, and writes are pushed to the backend (debounced).
 
 import { isNativeMobile } from './capacitor'
+import { normalizeBuildingSettings } from '../utils/buildingSettings'
 import { masterOrigin, mobileConnection, posFetch } from './mobileConnection'
 import { getMobileStoredValue, prepareMobileStorage, removeMobileStoredValue, setMobileStoredValue, waitForMobileStorage } from './mobileStorage'
 
@@ -14,7 +15,14 @@ function standaloneMobile(): boolean {
   return isNativeMobile() && !mobileConnection().host
 }
 
+export const DIRECT_CASHIER_PAYMENT_KEY = 'pos_v2_direct_cashier_payment'
+
 const SHARED_KEYS = new Set([
+  'pos_v2_service_percent',
+  DIRECT_CASHIER_PAYMENT_KEY,
+  'pos_v2_kitchen_sent',
+  'pos_v2_kitchen_screen',
+  'pos_v2_tableBookings',
   ...(isNativeMobile() ? ['pos_v2_tableBookings', 'pos_v2_kitchen_sent', 'pos_v2_roles',
     'pos_v2_ingredients', 'pos_v2_ingredient_categories', 'pos_v2_ingredient_recipes'] : []),
   'pos_v2_tables',
@@ -75,6 +83,7 @@ const IMMEDIATE_KEYS = new Set([
 const cache = new Map<string, string | null>()
 const listeners = new Map<string, Set<() => void>>()
 const pending = new Map<string, { value: string; timer: ReturnType<typeof setTimeout> }>()
+const inFlightWrites = new Set<Promise<void>>()
 const DEBOUNCE_MS = 250
 
 const MOBILE_KEYS = new Set(['pos_v2_tables', 'pos_v2_tableOrders', 'pos_v2_tableBookings', 'pos_v2_kitchen_sent', 'pos_v2_history', 'pos_v2_shiftByStaff', 'pos_v2_ingredients', 'pos_v2_order_counter'])
@@ -206,19 +215,23 @@ function notify(key: string) {
 
 function flush(key: string, value: string) {
   pending.delete(key)
-  posFetch(`/api/data/${encodeURIComponent(key)}`, {
+  const write = posFetch(`/api/data/${encodeURIComponent(key)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ value }),
-  }).catch(() => {})
+  }).then(() => {}, () => {})
+  inFlightWrites.add(write)
+  void write.then(() => inFlightWrites.delete(write))
 }
 
 export const dataStore = {
   getItem(key: string): string | null {
-    if (standaloneMobile()) return SHARED_KEYS.has(key) ? getMobileStoredValue(key) : localStorage.getItem(key)
-    if (!SHARED_KEYS.has(key)) return localStorage.getItem(key)
-    if (cache.has(key)) return cache.get(key)!
-    return isNativeMobile() ? getMobileStoredValue(key) : localStorage.getItem(key)
+    const value = standaloneMobile() ? (SHARED_KEYS.has(key) ? getMobileStoredValue(key) : localStorage.getItem(key))
+      : !SHARED_KEYS.has(key) ? localStorage.getItem(key)
+      : cache.has(key) ? cache.get(key)! : isNativeMobile() ? getMobileStoredValue(key) : localStorage.getItem(key)
+    const normalized = normalizeBuildingSettings(key, value)
+    if (normalized !== value && normalized !== null && !isNativeMobile()) this.setItem(key, normalized)
+    return normalized
   },
 
   setItem(key: string, value: string) {
@@ -280,6 +293,42 @@ export const dataStore = {
     pending.set(key, { value, timer: setTimeout(() => flush(key, value), DEBOUNCE_MS) })
   },
 
+  // Used before closing the desktop app: finish older writes, then persist
+  // the latest draft and any debounced changes before allowing app.quit().
+  async flushPendingWrites(forceKeys: string[] = []): Promise<void> {
+    if (isNativeMobile()) return
+    const keys = new Set([...pending.keys(), ...forceKeys.filter(isSharedKey)])
+    for (const entry of pending.values()) clearTimeout(entry.timer)
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        Promise.all(Array.from(inFlightWrites)),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Data save timed out')), 8000) }),
+      ])
+      for (const key of pending.keys()) keys.add(key)
+      const results = await Promise.allSettled(Array.from(keys, async key => {
+        const entry = pending.get(key)
+        if (entry) clearTimeout(entry.timer)
+        const value = this.getItem(key)
+        if (value === null) return
+        const response = await posFetch(`/api/data/${encodeURIComponent(key)}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value }), signal: AbortSignal.timeout(8000),
+        })
+        if (!response.ok) throw new Error('Data save failed')
+        if (pending.get(key) === entry) pending.delete(key)
+      }))
+      if (results.some(result => result.status === 'rejected')) throw new Error('Data save failed')
+    } finally {
+      clearTimeout(timeout)
+      // Preserve the normal save schedule if closing is cancelled by a failure.
+      for (const [key, entry] of pending) {
+        clearTimeout(entry.timer)
+        entry.timer = setTimeout(() => flush(key, entry.value), DEBOUNCE_MS)
+      }
+    }
+  },
+
   removeItem(key: string) {
     if (standaloneMobile()) {
       if (SHARED_KEYS.has(key)) void removeMobileStoredValue(key).catch(console.error)
@@ -315,6 +364,9 @@ export const dataStore = {
     if (standaloneMobile()) return
     if (!SHARED_KEYS.has(key)) return
     if (isNativeMobile() && mobilePending.has(key)) return
+    const normalized = normalizeBuildingSettings(key, value)
+    if (normalized !== value && normalized !== null && !isNativeMobile()) flush(key, normalized)
+    value = normalized
     const prev = cache.has(key) ? cache.get(key)! : isNativeMobile() ? getMobileStoredValue(key) : null
     if (prev === value) return
     cache.set(key, value)
@@ -335,7 +387,7 @@ export const dataStore = {
   async syncAll(): Promise<void> {
     if (standaloneMobile()) return
     try {
-      const res = await posFetch('/api/data')
+      const res = await posFetch('/api/data', { signal: AbortSignal.timeout(8000) })
       if (!res.ok) throw new Error('Не удалось загрузить данные с кассы')
       const json = await res.json()
       if (json?.ok && json.data) {
@@ -345,7 +397,10 @@ export const dataStore = {
           mobileReady = true
           if (!mobilePending.size && !mobileError.includes('Заказ изменён')) mobileError = ''
           emitMobileState()
-        } else this.applyAll(json.data)
+        } else {
+          this.applyAll(json.data)
+          this.applyExternal('pos_v2_kitchen_screen', json.data.pos_v2_kitchen_screen ?? null)
+        }
       }
     } catch {
       // offline — keep local cache

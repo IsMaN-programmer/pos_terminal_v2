@@ -4,9 +4,6 @@ export default function AdminSupport() {
   const t = useT()
   return (
     <div className="screen admin-support-screen">
-      <div className="screen-header">
-        <h1 className="screen-title">{t('Поддержка', 'Yordam', 'Support')}</h1>
-      </div>
       <div className="admin-support-container">
 
         <div className="admin-support-card">
