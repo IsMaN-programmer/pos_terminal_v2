@@ -2,7 +2,11 @@ node_modules/
 dist/
 frontend/dist/
 backend/server/*.db
-backend/.env
+backend/server/*.db-*
+/backend/server/config.json
+.env
+.env.*
+!.env.example
 *.log
 
 POS_Terminal/
@@ -13,6 +17,7 @@ dist-installer/
 *.exe
 output/
 tmp/
+/docs/pos-redesign-report.md
 *.apk
 android/app/build/
 android/build/
